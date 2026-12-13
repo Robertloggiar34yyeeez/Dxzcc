@@ -1021,7 +1021,12 @@ private struct HanimeAccountSettings: View {
             }
             .disabled(clearing)
             .accessibilityIdentifier("hanime-account-sign-in")
-            Text("Sign in on Hanime's own website. Its browser session stays on this device. No API key is needed. Native download permissions are not verified.")
+            Link(destination: URL(string: "https://hanime.tv/")!) {
+                Label("Open account in system browser", systemImage: "safari")
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            .accessibilityIdentifier("hanime-account-system-browser")
+            Text("Sign-in is controlled by the website. The system browser and embedded browser have separate sessions. QuickTick does not receive your password or verify native download permissions.")
                 .font(.caption).foregroundStyle(AppTheme.secondaryLabel)
             Button("Clear saved Hanime website session", role: .destructive) {
                 confirmClear = true

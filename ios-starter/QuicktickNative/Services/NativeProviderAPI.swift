@@ -2962,7 +2962,10 @@ struct HanimeAccountWebView: UIViewRepresentable {
         }
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                      for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            if navigationAction.targetFrame == nil, navigationAction.navigationType == .linkActivated,
+            // User-initiated same-origin form targets should not be silently discarded.
+            // Keep the existing HTTPS allowlist; no cross-origin or scripted popup.
+            if navigationAction.targetFrame == nil,
+               [.linkActivated, .formSubmitted].contains(navigationAction.navigationType),
                permits(navigationAction.request.url) {
                 webView.load(navigationAction.request)
             }

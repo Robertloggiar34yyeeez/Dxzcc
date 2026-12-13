@@ -44,3 +44,9 @@ This document describes QuickTick's own implementation, not TikTok's private pro
 - ByteDance Monolith real-time recommendation framework: https://github.com/bytedance/monolith
 - Google's recommendation system retrieval/scoring/reranking architecture.
 - YouTube's *Deep Neural Networks for YouTube Recommendations* (2016).
+
+## Facet-inspired photo ranking experiment (Build 51)
+- Reference: https://github.com/ncoevoet/facet (MIT source, independent model licenses).
+- A native, dependency-free pairwise logistic head evaluates bounded, same-dimension, explicitly labeled non-explicit photo fixtures. It holds out distinct item IDs before constructing pairs and compares against nearest-positive minus nearest-negative cosine similarity.
+- The experiment refuses small or malformed datasets and requires at least 65% held-out accuracy and 5 percentage points above its baseline. Its synthetic tests do not establish production accuracy. The head is not wired into the live recommendation feed; existing inference, exclusions, and playback behavior remain unchanged.
+- Future evaluation needs larger consented datasets, duplicate-group and model-version isolation, and chronological splits before a production rollout.

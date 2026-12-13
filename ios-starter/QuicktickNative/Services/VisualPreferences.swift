@@ -416,3 +416,85 @@ struct VisualProfile: Codable, Sendable, Equatable {
         return 4 * tanh((attributesScore + identity + context + artistAffinity + artistContext + franchiseAffinity + franchiseContext + visual) / 4)
     }
 }
+
+
+/// A small, dependency-free experimental pairwise photo ranker.
+/// Inspired by Facet's held-out RankNet gate (MIT), not a port of its models.
+/// The caller supplies one embedding space and explicit comparison labels.
+/// Not connected to a live provider feed; evaluate with non-explicit photo fixtures.
+struct PhotoPreferenceRanker: Sendable {
+    struct Sample: Sendable {
+        let id: String
+        let vector: [Float]
+        let preferred: Bool
+    }
+    struct Evaluation: Sendable {
+        let model: PhotoPreferenceRanker
+        let accuracy: Double
+        let baselineAccuracy: Double
+        let heldOutPairs: Int
+        var passes: Bool { accuracy >= 0.65 && accuracy >= baselineAccuracy + 0.05 }
+    }
+    let weights: [Float]
+
+    private static func normalized(_ v: [Float]) -> [Float]? {
+        guard !v.isEmpty, v.count <= 2048, v.allSatisfy({ $0.isFinite }) else { return nil }
+        let length = sqrt(v.reduce(Float(0)) { $0 + $1 * $1 })
+        guard length.isFinite, length > 0 else { return nil }
+        return v.map { $0 / length }
+    }
+    private static func dot(_ a: [Float], _ b: [Float]) -> Float {
+        zip(a, b).reduce(Float(0)) { $0 + $1.0 * $1.1 }
+    }
+    func score(_ vector: [Float]) -> Float? {
+        guard vector.count == weights.count, let v = Self.normalized(vector) else { return nil }
+        return Self.dot(weights, v)
+    }
+    /// Weighted logistic pair loss with L2 shrinkage, fixed work budget.
+    private static func train(positive: [[Float]], negative: [[Float]]) -> Self {
+        var w = Array(repeating: Float(0), count: positive[0].count)
+        for epoch in 0..<8 {
+            for i in 0..<min(64, positive.count * negative.count) {
+                let p = positive[(i + epoch) % positive.count]
+                let n = negative[(i / positive.count + epoch) % negative.count]
+                let delta = zip(p, n).map { $0.0 - $0.1 }
+                let logit = max(-20, min(20, dot(w, delta)))
+                let error = Float(1 / (1 + exp(Double(logit))))
+                for j in w.indices { w[j] += 0.08 * (error * delta[j] - 0.01 * w[j]) }
+            }
+        }
+        return Self(weights: w)
+    }
+    /// Split distinct items before creating comparison pairs. Never evaluate
+    /// on the same item used for fitting, or silently accept mixed dimensions.
+    static func evaluate(_ samples: [Sample]) -> Evaluation? {
+        guard samples.count <= 512,
+              let dimension = samples.first?.vector.count, dimension > 0, dimension <= 2048,
+              Set(samples.map(\.id)).count == samples.count,
+              samples.allSatisfy({ $0.vector.count == dimension }) else { return nil }
+        var positive: [[Float]] = [], negative: [[Float]] = []
+        for sample in samples.sorted(by: { $0.id < $1.id }) {
+            guard let vector = normalized(sample.vector) else { continue }
+            if sample.preferred { positive.append(vector) } else { negative.append(vector) }
+        }
+        guard positive.count >= 12, negative.count >= 12 else { return nil }
+        positive = Array(positive.prefix(24)); negative = Array(negative.prefix(24))
+        let pTest = Array(positive.suffix(4)), nTest = Array(negative.suffix(4))
+        let pTrain = Array(positive.dropLast(4)), nTrain = Array(negative.dropLast(4))
+        let model = train(positive: pTrain, negative: nTrain)
+        func baseline(_ x: [Float]) -> Float {
+            (pTrain.map { dot($0, x) }.max() ?? 0) - (nTrain.map { dot($0, x) }.max() ?? 0)
+        }
+        var learned = 0.0, old = 0.0
+        func credit(_ margin: Float) -> Double { margin > 0.000001 ? 1 : (margin < -0.000001 ? 0 : 0.5) }
+        for p in pTest {
+            for n in nTest {
+                learned += credit(dot(model.weights, p) - dot(model.weights, n))
+                old += credit(baseline(p) - baseline(n))
+            }
+        }
+        let pairs = pTest.count * nTest.count
+        return Evaluation(model: model, accuracy: learned / Double(pairs),
+                          baselineAccuracy: old / Double(pairs), heldOutPairs: pairs)
+    }
+}
