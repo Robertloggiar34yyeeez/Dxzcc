@@ -2,6 +2,8 @@ import SwiftUI
 import UIKit
 import PhotosUI
 import UniformTypeIdentifiers
+import CoreML
+import Vision
 
 struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
@@ -695,6 +697,7 @@ struct SettingsView: View {
                     Text("Visual model installation failed: \(mobileCLIPError)")
                         .font(.footnote).foregroundStyle(.orange)
                 }
+                RAMPlusPhotoLabPanel()
                 ManualVisualRefreshPanel(manager: store.downloads)
             }.id(SettingsDestination.models.rawValue)
     }
@@ -1468,5 +1471,181 @@ struct ProfileImportConfirmation: ViewModifier {
         .alert("Profile transfer", isPresented: Binding(get: { enabled && store.profileTransferError != nil }, set: { if enabled && !$0 { store.profileTransferError = nil } })) {
             Button("OK", role: .cancel) { store.profileTransferError = nil }
         } message: { Text(store.profileTransferError ?? "") }
+    }
+}
+
+
+
+// Opt-in general-photography experiment. Never writes to feed/profile state.
+private struct RAMPlusPhotoLabPanel: View {
+    @State private var showingLab = false
+    var body: some View {
+        Button {
+            showingLab = true
+        } label: {
+            Label("RAM++ photo lab · Experimental", systemImage: "testtube.2")
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        }
+        .buttonStyle(QuicktickPressStyle())
+        .accessibilityIdentifier("ramplus-photo-lab")
+        .sheet(isPresented: $showingLab) { RAMPlusPhotoLabView() }
+    }
+}
+
+private struct RAMPlusPhotoLabView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var modelFolder: URL?
+    @State private var photo: URL?
+    @State private var selectingFolder = false
+    @State private var selectingPhoto = false
+    @State private var busy = false
+    @State private var report = ""
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("General photography benchmark") {
+                    Text("Compare RAM++ and Apple Vision on an ordinary local photo. No media or results are uploaded, and this lab does not alter your recommendation profile. The large model is not bundled.")
+                        .font(.footnote)
+                    Button(modelFolder == nil ? "Choose RAM++ model folder" : "Change RAM++ model folder") {
+                        selectingFolder = true
+                    }.disabled(busy)
+                    if let modelFolder { Text(modelFolder.lastPathComponent).font(.caption) }
+                    Button(photo == nil ? "Choose test photo" : "Change test photo") {
+                        selectingPhoto = true
+                    }.disabled(busy)
+                    if let photo { Text(photo.lastPathComponent).font(.caption) }
+                    Button(busy ? "Analyzing…" : "Run comparison") {
+                        guard let modelFolder, let photo, !busy else { return }
+                        busy = true
+                        report = ""
+                        Task {
+                            defer { busy = false }
+                            do {
+                                report = try await RAMPlusPhotoLab.run(folder: modelFolder, photo: photo)
+                            } catch {
+                                report = error.localizedDescription
+                            }
+                        }
+                    }.disabled(busy || modelFolder == nil || photo == nil)
+                    if busy { ProgressView() }
+                    Text("Requires a converted RAMPlus.mlpackage (or RAMPlus.mlmodelc), ram_tag_list.txt and ram_tag_list_threshold.txt in the selected folder. See the repository's RAM++ lab instructions.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if !report.isEmpty {
+                    Section("Results") {
+                        Text(report).font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                        ShareLink(item: report)
+                    }
+                }
+            }
+            .navigationTitle("RAM++ photo lab")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { dismiss() }.disabled(busy)
+            }}
+            .interactiveDismissDisabled(busy)
+            .fileImporter(isPresented: $selectingFolder, allowedContentTypes: [.folder]) { result in
+                switch result {
+                case .success(let url): modelFolder = url; report = ""
+                case .failure(let error): report = error.localizedDescription
+                }
+            }
+            .fileImporter(isPresented: $selectingPhoto, allowedContentTypes: [.image]) { result in
+                switch result {
+                case .success(let url): photo = url; report = ""
+                case .failure(let error): report = error.localizedDescription
+                }
+            }
+        }
+    }
+}
+
+private enum RAMPlusPhotoLab {
+    private static func failure(_ message: String) -> NSError {
+        NSError(domain: "RAMPlusPhotoLab", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+    @concurrent static func run(folder: URL, photo: URL) async throws -> String {
+        guard !ProcessInfo.processInfo.isLowPowerModeEnabled,
+              ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else {
+            throw failure("Disable Low Power Mode and allow the device to cool before benchmarking.")
+        }
+        let folderAccess = folder.startAccessingSecurityScopedResource()
+        let photoAccess = photo.startAccessingSecurityScopedResource()
+        defer {
+            if folderAccess { folder.stopAccessingSecurityScopedResource() }
+            if photoAccess { photo.stopAccessingSecurityScopedResource() }
+        }
+        let fm = FileManager.default
+        let labels = try String(contentsOf: folder.appendingPathComponent("ram_tag_list.txt"), encoding: .utf8)
+            .split(whereSeparator: \.isNewline).map { String($0).trimmingCharacters(in: .whitespaces) }
+        let thresholdLines = try String(contentsOf: folder.appendingPathComponent("ram_tag_list_threshold.txt"), encoding: .utf8)
+            .split(whereSeparator: \.isNewline)
+        let thresholds = thresholdLines.compactMap { Double(String($0).trimmingCharacters(in: .whitespaces)) }
+        guard labels.count == 4585, labels.allSatisfy({ !$0.isEmpty }), thresholds.count == 4585,
+              thresholdLines.count == 4585, thresholds.allSatisfy({ $0.isFinite && (0...1).contains($0) }) else {
+            throw failure("RAM++ requires exactly 4,585 ordered labels and matching valid thresholds.")
+        }
+        let baseline = VNClassifyImageRequest()
+        baseline.preferBackgroundProcessing = true
+        let baselineStart = Date()
+        try VNImageRequestHandler(url: photo, options: [:]).perform([baseline])
+        let baselineMS = Date().timeIntervalSince(baselineStart) * 1000
+        let visionLines = (baseline.results ?? []).prefix(20).map {
+            String(format: "%.3f  %@", Double($0.confidence), $0.identifier)
+        }
+        try Task.checkCancellation()
+        let compiled = folder.appendingPathComponent("RAMPlus.mlmodelc", isDirectory: true)
+        let package = folder.appendingPathComponent("RAMPlus.mlpackage", isDirectory: true)
+        let modelStart = Date()
+        let temporary: URL?
+        let modelURL: URL
+        if fm.fileExists(atPath: compiled.path) {
+            modelURL = compiled; temporary = nil
+        } else {
+            guard fm.fileExists(atPath: package.path) else { throw failure("RAMPlus.mlpackage or RAMPlus.mlmodelc is missing.") }
+            let url = try MLModel.compileModel(at: package)
+            modelURL = url; temporary = url
+        }
+        defer { if let temporary { try? fm.removeItem(at: temporary) } }
+        let config = MLModelConfiguration()
+        config.computeUnits = .cpuAndGPU
+        let model = try MLModel(contentsOf: modelURL, configuration: config)
+        let inputs = model.modelDescription.inputDescriptionsByName
+        guard inputs.count == 1, let constraint = inputs["image"]?.imageConstraint,
+              constraint.pixelsWide == 384, constraint.pixelsHigh == 384,
+              model.modelDescription.outputDescriptionsByName["logits"]?.type == .multiArray else {
+            throw failure("Expected the lab's Core ML export: RGB 384×384 image input, logits multi-array output.")
+        }
+        let vnModel = try VNCoreMLModel(for: model)
+        let loadMS = Date().timeIntervalSince(modelStart) * 1000
+        try Task.checkCancellation()
+        let request = VNCoreMLRequest(model: vnModel)
+        request.imageCropAndScaleOption = .scaleFill
+        request.preferBackgroundProcessing = true
+        let start = Date()
+        try VNImageRequestHandler(url: photo, options: [:]).perform([request])
+        let elapsed = Date().timeIntervalSince(start) * 1000
+        guard let output = (request.results as? [VNCoreMLFeatureValueObservation])?
+            .first(where: { $0.featureName == "logits" })?.featureValue.multiArrayValue,
+              output.count == labels.count else { throw failure("Unexpected RAM++ output.") }
+        var tags: [(String, Double)] = []
+        for i in labels.indices {
+            let logit = output[i].doubleValue
+            guard logit.isFinite else { throw failure("Non-finite model output.") }
+            let score = 1 / (1 + exp(-max(-80, min(80, logit))))
+            if score > thresholds[i] { tags.append((labels[i], score)) }
+        }
+        tags.sort { $0.1 > $1.1 }
+        let ramLines = tags.prefix(50).map { String(format: "%.3f  %@", $0.1, $0.0) }
+        return ([
+            String(format: "RAM++ compile/load: %.0f ms", loadMS),
+            String(format: "RAM++ inference: %.0f ms · %d tags above threshold", elapsed, tags.count),
+            "RAM++ tags (up to 50)"
+        ] + ramLines + [
+            "",
+            String(format: "Apple Vision inference: %.0f ms", baselineMS),
+            "Apple Vision top 20 (different vocabulary; raw scores not directly comparable)"
+        ] + visionLines).joined(separator: "\n")
     }
 }
