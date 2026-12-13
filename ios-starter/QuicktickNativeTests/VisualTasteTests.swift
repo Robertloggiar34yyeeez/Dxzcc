@@ -480,4 +480,25 @@ final class VisualTasteTests: XCTestCase {
         XCTAssertEqual(store.posts, [a, b])
         store.selectedProvider = .eporner
     }
+
+
+    func testPhotoRankerRequiresIndependentBalancedExamples() {
+        let few = (0..<8).map { PhotoPreferenceRanker.Sample(id: "photo-\($0)", vector: [1, 0], preferred: true) }
+        XCTAssertNil(PhotoPreferenceRanker.evaluate(few))
+        let duplicated = (0..<24).map { PhotoPreferenceRanker.Sample(id: "same", vector: [1, 0], preferred: $0 < 12) }
+        XCTAssertNil(PhotoPreferenceRanker.evaluate(duplicated))
+    }
+
+    func testPhotoRankerLearnsSyntheticLandscapePreferenceButKeepsPerfectBaseline() throws {
+        let positive = (0..<16).map { PhotoPreferenceRanker.Sample(id: "landscape-\($0)", vector: [1, Float($0) / 100], preferred: true) }
+        let negative = (0..<16).map { PhotoPreferenceRanker.Sample(id: "still-life-\($0)", vector: [Float($0) / 100, 1], preferred: false) }
+        let result = try XCTUnwrap(PhotoPreferenceRanker.evaluate(positive + negative))
+        XCTAssertEqual(result.heldOutPairs, 16)
+        XCTAssertEqual(result.accuracy, 1)
+        XCTAssertEqual(result.baselineAccuracy, 1)
+        XCTAssertFalse(result.passes, "Do not replace an already perfect baseline")
+        XCTAssertGreaterThan(try XCTUnwrap(result.model.score([1, 0])), try XCTUnwrap(result.model.score([0, 1])))
+        XCTAssertNil(result.model.score([1, 0, 0]))
+        XCTAssertNil(result.model.score([Float.nan, 0]))
+    }
 }
