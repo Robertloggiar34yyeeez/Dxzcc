@@ -1013,20 +1013,23 @@ private struct HanimeAccountSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Hanime account").font(.subheadline.weight(.semibold))
-            Button {
-                showAccount = true
-            } label: {
-                Label("Sign in / manage Hanime account", systemImage: "person.crop.circle")
+            Link(destination: URL(string: "https://hanime.tv/")!) {
+                Label("Sign in / manage account in browser", systemImage: "safari")
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
             .disabled(clearing)
             .accessibilityIdentifier("hanime-account-sign-in")
-            Link(destination: URL(string: "https://hanime.tv/")!) {
-                Label("Open account in system browser", systemImage: "safari")
+            Text("The website may block embedded browsers during security verification. Use your system browser for the website account. This does not link a native QuickTick session.")
+                .font(.caption).foregroundStyle(AppTheme.secondaryLabel)
+            Button {
+                showAccount = true
+            } label: {
+                Label("Embedded browser (optional)", systemImage: "globe")
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
-            .accessibilityIdentifier("hanime-account-system-browser")
-            Text("Sign-in is controlled by the website. The system browser and embedded browser have separate sessions. QuickTick does not receive your password or verify native download permissions.")
+            .disabled(clearing)
+            .accessibilityIdentifier("hanime-account-embedded-browser")
+            Text("The embedded browser has a separate session. QuickTick does not receive your password or verify native download permissions.")
                 .font(.caption).foregroundStyle(AppTheme.secondaryLabel)
             Button("Clear saved Hanime website session", role: .destructive) {
                 confirmClear = true
@@ -1082,7 +1085,7 @@ private struct HanimeAccountBrowserSheet: View {
                         .font(.caption.weight(.semibold))
                         .accessibilityIdentifier("hanime-account-switch-mode")
                     }
-                    Text("If the website rejects a correctly entered password, compare sign-in in Safari. A website validation error has not been resolved by QuickTick.")
+                    Text("If a security check loops or the page returns HTTP 403, use the system browser. Its account session is separate from QuickTick.")
                         .font(.caption2).foregroundStyle(.secondary)
                     HStack {
                         Button("Use automatic browser mode") { switchMode(.automatic) }

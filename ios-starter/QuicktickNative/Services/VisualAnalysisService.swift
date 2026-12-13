@@ -349,7 +349,9 @@ actor VisualAnalysisService {
         let encoderVersion = model == .irl && MobileCLIP2RealLifeEncoder.isInstalled()
             ? MobileCLIP2RealLifeEncoder.version
             : model == .irl && MobileCLIPRealLifeEncoder.isInstalled() ? MobileCLIPRealLifeEncoder.version : "vision"
-        return TasteConcepts.version + "|irl-frames-v1|appearance-wd-v3-fp16|" + encoderVersion
+        let contextVersion = IRLContextModel.eligible(provider: post.providerKey,
+            domain: VisualTasteTagRouter.domain(for: post), isAudio: post.isAudio) ? IRLContextModel.version : "no-context"
+        return TasteConcepts.version + "|irl-frames-v1|appearance-wd-v3-fp16|" + encoderVersion + "|" + contextVersion
             + "|" + VisualTasteTagRouter.version + "|" + model.rawValue
             + "|" + (taxonomy?.version ?? "no-taxonomy") + "|" + SHA256.hash(data: Data(content.utf8)).map { String(format: "%02x", $0) }.joined()
     }
@@ -421,6 +423,9 @@ actor VisualAnalysisService {
         var enriched = metadata
         let model = VisualTasteTagRouter.model(for: before.domain, provider: post.providerKey, isAudio: post.isAudio)
         let useWDTagger = model == .wdTagger
+        let useContext = IRLContextModel.eligible(provider: post.providerKey,
+            domain: metadata.domain, isAudio: post.isAudio)
+        var contextualFrameCount = 0
         let taggerCoolingDown = !lightweight && useWDTagger ? await animeTagger.cooldownDelay() > 0 : false
         enriched.pixelsAnalyzed = true
         enriched.version = "cached-appearance-v2"
@@ -438,8 +443,9 @@ actor VisualAnalysisService {
             for frame in sampled.prefix(3) {
                 guard resourcesAllowAnalysis() else { break }
                 var attributes = VisualAppearanceEncoder.attributes(frame.image)
-                attributes.merge(await VisualAppearanceEncoder.sceneAttributes(frame), uniquingKeysWith: max)
+                attributes.merge(await VisualAppearanceEncoder.sceneAttributes(frame, contextual: useContext), uniquingKeysWith: max)
                 observations.append(attributes)
+                if useContext { contextualFrameCount += 1 }
                 guard resourcesAllowAnalysis() else { break }
                 if let encoded = try? await VisualAppearanceEncoder.embedding(frame, domain: before.domain, provider: post.provider) {
                     // Never mix Vision and MobileCLIP embedding spaces.
@@ -471,8 +477,13 @@ actor VisualAnalysisService {
         }
         guard resourcesAllowAnalysis() else { return }
         if !lightweight, model == .irl {
-            // Vision labels describe presentation. Faces are never identity evidence.
-            enriched.attributes.merge(await VisualAppearanceEncoder.sceneAttributes(image), uniquingKeysWith: max)
+            // A poster cannot establish motion. When actual frames are available,
+            // use their consensus instead of adding a contradictory poster label.
+            if !useContext || contextualFrameCount < 2 {
+                let still = post.type.lowercased() != "video"
+                enriched.attributes.merge(await VisualAppearanceEncoder.sceneAttributes(image,
+                    contextual: useContext, allowActivity: still), uniquingKeysWith: max)
+            }
         }
         guard resourcesAllowAnalysis() else { return }
         // Reconcile a like rather than counting it again when cached pixels become available.
@@ -542,7 +553,8 @@ actor VisualAnalysisService {
         restore()
         let profiles = state.profiles.filter { $0.key.hasPrefix(provider.rawValue + "|") }.map(\.value)
         return Array(Set(profiles.flatMap { profile in
-            profile.attributes.filter { $0.value.positive >= 1.4 && $0.value.affinity > 0.08 }
+            profile.attributes.filter { !$0.key.hasPrefix("context:") && !$0.key.hasPrefix("activity:") &&
+                !$0.key.hasPrefix("object:") && $0.value.positive >= 1.4 && $0.value.affinity > 0.08 }
                 .sorted { $0.value.affinity > $1.value.affinity }.prefix(6)
                 .map { String($0.key.split(separator: ":").last ?? "") }
         })).sorted().prefix(8).map { $0 }

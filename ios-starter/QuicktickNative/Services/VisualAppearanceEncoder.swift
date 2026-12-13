@@ -42,7 +42,8 @@ enum VisualAppearanceEncoder {
         guard norm > 0 else { throw CocoaError(.coderInvalidValue) }
         return (vector.map { $0 / norm }, "vision-featureprint-r\(request.revision)-v2")
     }
-    @concurrent static func sceneAttributes(_ image: DecodedMediaImage) async -> [String: Double] {
+    @concurrent static func sceneAttributes(_ image: DecodedMediaImage, contextual: Bool = false,
+                                             allowActivity: Bool = true) async -> [String: Double] {
         let request = VNClassifyImageRequest()
         request.preferBackgroundProcessing = true; request.usesCPUOnly = true
         let cancellation = Cancellation(request)
@@ -50,6 +51,13 @@ enum VisualAppearanceEncoder {
             guard !Task.isCancelled else { return [:] }
             try? VNImageRequestHandler(cgImage: image.image, options: [:]).perform([request])
             guard !Task.isCancelled else { return [:] }
+            if contextual {
+                let labels = Dictionary((request.results ?? []).prefix(32).map {
+                    ($0.identifier, Double($0.confidence))
+                }, uniquingKeysWith: max)
+                return IRLContextModel.features(labels: labels,
+                    appearance: attributes(image.image), allowActivity: allowActivity)
+            }
             let allowed: Set<String> = ["beach", "forest", "outdoor", "indoor", "portrait", "night", "sunset"]
             return Dictionary((request.results ?? []).prefix(12).filter { $0.confidence >= 0.8 && allowed.contains($0.identifier) }
                 .map { ("setting:" + $0.identifier, Double($0.confidence) * 0.7) }, uniquingKeysWith: max)
@@ -84,6 +92,75 @@ enum VisualAppearanceEncoder {
         if mean > 0.75 { result["style:high_key_lighting"] = 0.8 }
         if spread > 0.3 { result["style:high_contrast"] = 0.75 }
         result[image.width > image.height ? "style:landscape_composition" : "style:portrait_composition"] = 0.7
+        return result
+    }
+}
+
+
+/// Contextual visual observations from Apple's on-device image classifier.
+/// The catalog prior alone never supplies a scene or activity observation.
+/// Activities are general still-frame hints, not a temporal action classifier.
+/// No face identity, sensitive personal attributes, or explicit-action labels.
+enum IRLContextModel {
+    static let version = "irl-context-v1"
+    static func eligible(provider: Provider?, domain: VisualDomain, isAudio: Bool) -> Bool {
+        !isAudio && domain == .realLife && provider?.defaultsToRealLife == true
+    }
+    private static let scenes: [String: String] = [
+        "indoor": "indoor", "indoors": "indoor", "outdoor": "outdoor", "outdoors": "outdoor",
+        "beach": "beach", "forest": "forest", "park": "park", "mountain": "mountain",
+        "street": "street", "city": "city", "kitchen": "kitchen", "garden": "garden",
+        "office": "office", "studio": "studio", "night": "night", "sunset": "sunset",
+        "portrait": "portrait", "living_room": "living_room", "sports_field": "sports_field"
+    ]
+    private static let activities: [String: String] = [
+        "walking": "walking", "running": "running", "jogging": "running",
+        "dancing": "dancing", "cycling": "cycling", "bicycling": "cycling",
+        "swimming": "swimming", "hiking": "hiking", "cooking": "cooking",
+        "reading": "reading", "skateboarding": "skateboarding",
+        "playing_musical_instrument": "playing_music"
+    ]
+    private static let objects: Set<String> = [
+        "bicycle", "guitar", "book", "tree", "flower", "boat", "car", "table", "chair"
+    ]
+    private static let presentation: Set<String> = [
+        "style:low_key_lighting", "style:high_key_lighting", "style:high_contrast",
+        "style:monochrome"
+    ]
+
+    static func features(labels: [String: Double], appearance: [String: Double],
+                         allowActivity: Bool) -> [String: Double] {
+        var scene: [String: Double] = [:], action: [String: Double] = [:], object: [String: Double] = [:]
+        for (raw, confidence) in labels where confidence.isFinite && confidence >= 0.75 && confidence <= 1 {
+            let label = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: " ", with: "_").replacingOccurrences(of: "-", with: "_")
+            if let value = scenes[label] { scene[value] = max(scene[value] ?? 0, confidence) }
+            if allowActivity, confidence >= 0.85, let value = activities[label] {
+                action[value] = max(action[value] ?? 0, confidence)
+            }
+            if objects.contains(label) { object[label] = max(object[label] ?? 0, confidence) }
+        }
+        func strongest(_ values: [String: Double], limit: Int) -> [(key: String, value: Double)] {
+            Array(values.sorted { a, b in a.value == b.value ? a.key < b.key : a.value > b.value }.prefix(limit))
+        }
+        let selectedScenes = strongest(scene, limit: 3)
+        let selectedActions = strongest(action, limit: 2)
+        let selectedObjects = strongest(object, limit: 3)
+        var result: [String: Double] = [:]
+        for s in selectedScenes { result["setting:" + s.key] = s.value * 0.9 }
+        for a in selectedActions { result["activity:" + a.key] = a.value * 0.85 }
+        for o in selectedObjects { result["object:" + o.key] = o.value * 0.8 }
+        // Build combinations within a single frame, not after merging unrelated frames.
+        var combinations: [String: Double] = [:]
+        for s in selectedScenes.prefix(2) {
+            for a in selectedActions {
+                combinations["context:scene=" + s.key + "|activity=" + a.key] = min(s.value, a.value) * 0.8
+            }
+            for (key, value) in appearance where presentation.contains(key) && value.isFinite && value >= 0.7 && value <= 1 {
+                combinations["context:scene=" + s.key + "|" + key] = min(s.value, value) * 0.8
+            }
+        }
+        for item in strongest(combinations, limit: 4) { result[item.key] = item.value }
         return result
     }
 }

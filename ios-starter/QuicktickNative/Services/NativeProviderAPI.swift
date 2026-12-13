@@ -2955,8 +2955,13 @@ struct HanimeAccountWebView: UIViewRepresentable {
             }
             guard permits(navigation.response.url),
                   navigation.canShowMIMEType else { return .cancel }
-            if let http = navigation.response as? HTTPURLResponse, http.statusCode >= 400 {
-                owner.onError("The website returned HTTP \(http.statusCode). Check the site's own message.")
+            if let http = navigation.response as? HTTPURLResponse {
+                let challenge = http.value(forHTTPHeaderField: "cf-mitigated")?.lowercased() == "challenge"
+                if challenge || http.statusCode == 403 {
+                    owner.onError("The website requires security verification or denied embedded access. Open the account in your system browser. Native account linking is not verified.")
+                } else if http.statusCode >= 400 {
+                    owner.onError("The website returned HTTP \(http.statusCode). Check the site's own message.")
+                }
             }
             return .allow
         }

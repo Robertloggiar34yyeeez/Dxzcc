@@ -37,4 +37,40 @@ final class IRLVideoFrameSamplerTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(VisualFeatures.self,
             from: JSONEncoder().encode(feature)), feature)
     }
+
+    func testContextModelRoutesOnlyRealLifeCatalogsAndAbstainsForAudio() {
+        for provider in Provider.allCases {
+            XCTAssertEqual(IRLContextModel.eligible(provider: provider, domain: .realLife, isAudio: false),
+                provider.defaultsToRealLife)
+            XCTAssertFalse(IRLContextModel.eligible(provider: provider, domain: .anime, isAudio: false))
+            XCTAssertFalse(IRLContextModel.eligible(provider: provider, domain: .mixed, isAudio: false))
+            XCTAssertFalse(IRLContextModel.eligible(provider: provider, domain: .realLife, isAudio: true))
+        }
+        XCTAssertFalse(IRLContextModel.eligible(provider: nil, domain: .realLife, isAudio: false))
+    }
+
+    func testContextUsesCooccurringSceneActivityAndAttributes() {
+        let f = IRLContextModel.features(labels: ["forest": 0.95, "walking": 0.92, "bicycle": 0.91,
+            "dancing": 0.42, "unknown": 0.99], appearance: ["style:low_key_lighting": 0.8], allowActivity: true)
+        XCTAssertNotNil(f["setting:forest"])
+        XCTAssertNotNil(f["activity:walking"])
+        XCTAssertNotNil(f["object:bicycle"])
+        XCTAssertNotNil(f["context:scene=forest|activity=walking"])
+        XCTAssertNotNil(f["context:scene=forest|style:low_key_lighting"])
+        XCTAssertNil(f["activity:dancing"])
+        XCTAssertNil(f["setting:unknown"])
+        let poster = IRLContextModel.features(labels: ["forest": 0.95, "walking": 0.92],
+            appearance: [:], allowActivity: false)
+        XCTAssertNil(poster["activity:walking"])
+        XCTAssertNil(poster["context:scene=forest|activity=walking"])
+    }
+
+    func testContextConsensusDoesNotCombineDifferentScenes() {
+        let a = IRLContextModel.features(labels: ["forest": 0.95, "walking": 0.92], appearance: [:], allowActivity: true)
+        let b = IRLContextModel.features(labels: ["beach": 0.95, "walking": 0.92], appearance: [:], allowActivity: true)
+        let result = IRLVideoFrameSamplingPlan.consensus([a, b])
+        XCTAssertNotNil(result["activity:walking"])
+        XCTAssertNil(result["context:scene=forest|activity=walking"])
+        XCTAssertNotNil(IRLVideoFrameSamplingPlan.consensus([a, b, a])["context:scene=forest|activity=walking"])
+    }
 }
