@@ -823,7 +823,10 @@ struct FirstRunSetupView: View {
             if let focused = previewPick {
                 simpleExample(focused)
                 if isRule34, selectedPicks.contains(focused.id) {
-                    characterPairingSection(for: focused)
+                    DisclosureGroup("Character preferences") {
+                        characterPairingSection(for: focused)
+                    }
+                    .tint(AppTheme.accent)
                 }
             } else if isRule34 {
                 if let featured = suggestions.first {
@@ -1023,6 +1026,7 @@ struct FirstRunSetupView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(AppTheme.accent)
+                .accessibilityIdentifier("simple-featured-select")
                 if isRule34 {
                     Button {
                         artworkImportID = pick.id
@@ -1809,9 +1813,11 @@ private struct StarterCinematicArtwork: View {
                         Image(systemName: pick.symbol)
                             .font(.system(size: min(76, proxy.size.width * 0.36), weight: .ultraLight))
                             .foregroundStyle(.white.opacity(0.85))
-                        Text("ARTWORK NOT ADDED")
-                            .font(.system(size: 9, weight: .semibold)).tracking(1)
-                            .foregroundStyle(.white.opacity(0.65))
+                        if StarterTastePick.characters.contains(where: { $0.id == pick.id }) {
+                            Text("ARTWORK NOT ADDED")
+                                .font(.system(size: 9, weight: .semibold)).tracking(1)
+                                .foregroundStyle(.white.opacity(0.65))
+                        }
                     }
                     .offset(y: -15)
                 }
@@ -1837,7 +1843,7 @@ private struct StarterCinematicArtwork: View {
     }
     static func load(id: String) -> UIImage? {
         guard let url = try? file(id: id) else { return nil }
-        return UIImage(contentsOfFile: url.path)
+        return UIImage(contentsOfFile: url.path) ?? UIImage(named: "starter-character-" + id)
     }
     static func importImage(_ url: URL, id: String) throws -> UIImage {
         let access = url.startAccessingSecurityScopedResource()
