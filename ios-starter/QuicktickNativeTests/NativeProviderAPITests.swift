@@ -437,6 +437,15 @@ final class NativeProviderAPITests: XCTestCase {
         XCTAssertEqual(summaries.first?.creator, "Creator")
     }
 
+    func testEromeMixedAlbumAnchorStylesAndNestedVideoBadge() {
+        let listing = #"<div id="albums"><a class="album-link" href="/a/FIRST">First</a><div class="album"><a class="album-title" href="/a/SECOND">Second</a><img class="album-thumbnail" src="https://s7.erome.com/123/SECOND/poster.jpg"><span class="album-videos"><i class="icon-video"></i> 2</span></div><a href="https://evil.invalid/a/THIRD">External</a></div>"#
+        XCTAssertEqual(EromePublicCatalog.albumLinks(listing).map(\.path), ["/a/FIRST", "/a/SECOND"])
+        let summaries = EromePublicCatalog.albumSummaries(listing)
+        XCTAssertEqual(summaries.map(\.id), ["SECOND"])
+        XCTAssertEqual(summaries.first?.type, "video")
+        XCTAssertTrue(summaries.first?.isUnresolvedEromePreview == true)
+    }
+
     func testEromeImmersiveHydratesPlayablesFromAlbumSummaries() async throws {
         let (api, session) = client(); defer { session.invalidateAndCancel() }
         NativeProviderProtocol.log.reset()
