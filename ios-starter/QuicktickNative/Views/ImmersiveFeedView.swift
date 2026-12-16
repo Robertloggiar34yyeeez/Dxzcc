@@ -965,7 +965,9 @@ private struct ImmersiveItemView: View {
                 do { try await Task.sleep(for: .seconds(1)) } catch { break }
                 if let player {
                     if player.status == .failed || player.currentItem?.status == .failed {
-                        if !offline, automaticProviderRetry < (post.providerKey == .hanime ? 2 : 1) {
+                        let httpStatus = PlayerPool.httpFailureStatus(player.currentItem)
+                        if !offline, PlayerPool.shouldRefreshRemoteFailure(httpStatus),
+                           automaticProviderRetry < (post.providerKey == .hanime ? 2 : 1) {
                             automaticProviderRetry += 1
                             store.players.release(post.stableID)
                             self.player = nil; ready = false; mediaRetry += 1
@@ -976,7 +978,7 @@ private struct ImmersiveItemView: View {
                             error = failure.map { "Offline playback failed (\($0.domain) \($0.code)). Retry the saved video." }
                                 ?? "Offline playback failed. Retry the saved video."
                         } else {
-                            error = "This clip could not load. Retry or scroll to the next clip."
+                            error = PlayerPool.remoteFailureMessage(status: httpStatus, provider: post.providerKey)
                         }
                         ready = false
                         continue

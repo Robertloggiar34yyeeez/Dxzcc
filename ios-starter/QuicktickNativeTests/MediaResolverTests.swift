@@ -41,6 +41,16 @@ final class MediaResolverTests: XCTestCase {
         XCTAssertGreaterThan(MediaProtocol.counter.value, first)
     }
 
+    @MainActor func testPlaybackErrorsRespectProviderAccessAndRateLimits() {
+        for status in [401, 403, 429, 451] {
+            XCTAssertFalse(PlayerPool.shouldRefreshRemoteFailure(status))
+        }
+        XCTAssertTrue(PlayerPool.shouldRefreshRemoteFailure(404))
+        XCTAssertTrue(PlayerPool.shouldRefreshRemoteFailure(nil))
+        XCTAssertTrue(PlayerPool.remoteFailureMessage(status: 404, provider: .pornhub).contains("HTTP 404"))
+        XCTAssertTrue(PlayerPool.remoteFailureMessage(status: 403, provider: .pornhub).contains("denied"))
+    }
+
     func testConcurrentPrewarmAndPlaybackShareOneMediaRequest() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MediaProtocol.self]

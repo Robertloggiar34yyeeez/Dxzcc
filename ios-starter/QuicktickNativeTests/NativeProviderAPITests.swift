@@ -1843,7 +1843,13 @@ final class NativeProviderAPITests: XCTestCase {
         let media = try await api.resolveMedia(post)
         XCTAssertEqual(media.mediaUrl, "https://cdn.pornhub.com/valid.m3u8")
         XCTAssertEqual(media.type, "hls")
-        XCTAssertEqual(NativeProviderProtocol.log.snapshot().filter { $0.url?.path == "/view_video.php" }.count, 1)
+        let requests = NativeProviderProtocol.log.snapshot().filter {
+            $0.url?.path == "/view_video.php" || $0.url?.path == "/removed-definition"
+        }
+        XCTAssertEqual(requests.filter { $0.url?.path == "/view_video.php" }.count, 1)
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertTrue(requests.allSatisfy { $0.cachePolicy == .reloadIgnoringLocalCacheData },
+                      "Short-lived media metadata must not be served from a stale local HTTP cache")
     }
     func testPornhubAcceptsExplicitSignedCDNStreamWithoutFileExtension() async throws {
         let (api, session) = client(); defer { session.invalidateAndCancel() }

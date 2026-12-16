@@ -235,9 +235,10 @@ enum NativeProviderAPI {
         return url
     }
 
-    static func data(session: URLSession, url: URL, provider: Provider, method: String = "GET", body: Data? = nil, headers: [String: String] = [:], maxBytes: Int = 8 * 1024 * 1024, timeout: TimeInterval = 15) async throws -> Data {
+    static func data(session: URLSession, url: URL, provider: Provider, method: String = "GET", body: Data? = nil, headers: [String: String] = [:], maxBytes: Int = 8 * 1024 * 1024, timeout: TimeInterval = 15,
+                     cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy) async throws -> Data {
         guard url.scheme == "https", let host = url.host, host.lowercased() != quicktickHost else { throw APIError.invalidResponse }
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, cachePolicy: cachePolicy)
         request.timeoutInterval = timeout
         request.httpMethod = method; request.httpBody = body
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
@@ -1836,7 +1837,8 @@ extension NativeProviderAPI {
                                            provider: provider,
                                            headers: cookieHeaders(credentials).merging([
                                             "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.7"
-                                           ]) { _, html in html })
+                                           ]) { _, html in html },
+                                           cachePolicy: .reloadIgnoringLocalCacheData)
                 } catch APIError.providerStatus(.pornhub, let status) where status == 404 || status == 410 {
                     continue
                 }
@@ -1854,7 +1856,8 @@ extension NativeProviderAPI {
                     guard candidate.host == "pornhub.com" || candidate.host?.hasSuffix(".pornhub.com") == true else { continue }
                     let details: Data
                     do { details = try await data(session: session, url: candidate,
-                                                      provider: provider, headers: cookieHeaders(credentials)) }
+                                                      provider: provider, headers: cookieHeaders(credentials),
+                                                      cachePolicy: .reloadIgnoringLocalCacheData) }
                     catch APIError.providerStatus(.pornhub, let status) where status == 404 || status == 410 { continue }
                     let list = rows(try JSONSerialization.jsonObject(with: details))
                         .sorted { number($0["quality"]) > number($1["quality"]) }
