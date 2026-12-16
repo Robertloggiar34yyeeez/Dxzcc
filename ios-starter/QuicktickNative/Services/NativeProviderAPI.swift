@@ -2035,8 +2035,10 @@ enum EromePublicCatalog {
             throw APIError.invalidResponse
         }
         let media = try await albumPosts(session: session, url: album)
-        guard let current = media.first(where: { $0.id == post.id })
-                ?? (post.id == albumID ? media.first(where: { $0.type == "video" }) ?? media.first : nil) else {
+        let albumFallback = post.id == albumID
+            ? (post.isImmersiveMedia ? media.first(where: { $0.isImmersiveMedia }) : media.first)
+            : nil
+        guard let current = media.first(where: { $0.id == post.id }) ?? albumFallback else {
             throw APIError.server("This Erome media item is no longer available on its public album page.")
         }
         return ResolvedMedia(mediaUrl: current.mediaUrl, type: current.type)
@@ -2070,8 +2072,13 @@ enum EromePublicCatalog {
                   let thumbnail = mediaURL(image) else { return nil }
             let name = NativeProviderAPI.matches(block,
                 #"<a\b(?=[^>]*\bclass\s*=\s*["'][^"']*\balbum-title\b)[^>]*>([\s\S]*?)</a>"#).first ?? ""
-            let videos = NativeProviderAPI.matches(block,
-                #"class\s*=\s*["'][^"']*\balbum-videos\b[^"']*["'][^>]*>\s*([0-9]+)"#).first
+            // Video-count badges may contain a decorative icon before the number.
+            let videoBadge = NativeProviderAPI.matches(block,
+                #"(?is)class\s*=\s*["'][^"']*\balbum-videos\b[^"']*["'][^>]*>((?:\s|<[^>]+>)*[0-9]+)"#).first
+            let videos = videoBadge.flatMap { badge in
+                NativeProviderAPI.matches(badge.replacingOccurrences(of: #"<[^>]+>"#, with: "",
+                    options: .regularExpression), #"([0-9]+)"#).first
+            }
             let creator = NativeProviderAPI.matches(block,
                 #"class\s*=\s*["'][^"']*\balbum-user\b[^"']*["'][^>]*>\s*([^<]+)"#).first
             let numberOfVideos = Int(videos ?? "0") ?? 0
@@ -2088,7 +2095,9 @@ enum EromePublicCatalog {
     static func albumLinks(_ html: String) -> [URL] {
         let known = NativeProviderAPI.matches(html,
             #"<a\b(?=[^>]*\bclass\s*=\s*["'][^"']*\balbum-link\b)[^>]*>"#, group: 0)
-        let anchors = known.isEmpty ? NativeProviderAPI.matches(html, #"<a\b[^>]*>"#, group: 0) : known
+        // Listing templates can mix album-link and album-title anchors.
+        // Never omit an album simply because another card uses the older class.
+        let anchors = known + NativeProviderAPI.matches(html, #"<a\b[^>]*>"#, group: 0)
         var seen = Set<String>()
         return anchors.compactMap { anchor in
             guard let raw = attribute(anchor, "href"), let url = albumURL(raw),
