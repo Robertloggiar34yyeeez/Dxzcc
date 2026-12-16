@@ -1,5 +1,8 @@
 import SwiftUI
 import SafariServices
+import UIKit
+import UniformTypeIdentifiers
+import ImageIO
 
 struct CommentsView: View {
     @EnvironmentObject private var store: AppStore
@@ -537,8 +540,7 @@ enum TasteTagSuggestions {
 /// A one-time native welcome flow. Credential secrets go to Keychain through
 /// AppStore; only the non-secret completion flag goes to UserDefaults.
 
-// Curated identities, not fabricated live-trending statistics. Image-backed
-// cards use real matching provider previews, fetched in small bounded batches.
+// Stable identities. Onboarding artwork is keyed by ID, never by a feed search result.
 struct StarterTastePick: Identifiable, Sendable {
     let id: String
     let title: String
@@ -608,12 +610,11 @@ struct FirstRunSetupView: View {
     @State private var selectedPicks: Set<String> = []
     @State private var selectedAttributes: Set<String> = []
     @State private var characterPairings: [String: Set<String>] = [:]
-    @State private var cardExamples: [String: Post] = [:]
     @State private var focusedPick: String?
-    @State private var examplePost: Post?
-    @State private var examplePickID: String?
-    @State private var exampleLoading = false
-    @State private var exampleError: String?
+    @State private var characterArtwork: [String: UIImage] = [:]
+    @State private var artworkImportID: String?
+    @State private var importingArtwork = false
+    @State private var artworkError: String?
     private enum SetupMode: String, CaseIterable, Hashable, Sendable { case simple = "Simple", advanced = "Advanced" }
     private var suggestions: [StarterTastePick] {
         isRule34 ? StarterTastePick.characters : StarterTastePick.keywords
@@ -707,6 +708,17 @@ struct FirstRunSetupView: View {
         .interactiveDismissDisabled()
         .preferredColorScheme(.dark)
         .onAppear { provider = store.selectedProvider }
+        .fileImporter(isPresented: $importingArtwork, allowedContentTypes: [.image]) { result in
+            guard let id = artworkImportID else { return }
+            artworkImportID = nil
+            do {
+                let url = try result.get()
+                characterArtwork[id] = try StarterArtworkStore.importImage(url, id: id)
+                artworkError = nil
+            } catch {
+                artworkError = "Could not import artwork. Choose a valid image from Files."
+            }
+        }
     }
 
     private func navigate(_ next: Int) {
@@ -802,67 +814,80 @@ struct FirstRunSetupView: View {
 
     private var simpleInterests: some View {
         VStack(alignment: .leading, spacing: 17) {
-            Text(isRule34 ? "Which characters do you like?" : "Which topics interest you?")
-                .font(.system(.largeTitle, design: .rounded, weight: .bold))
+            Text(isRule34 ? "Choose your characters" : "Which topics interest you?")
+                .font(.system(.largeTitle, design: .rounded, weight: .heavy))
             Text(isRule34
-                ? "Pick from different worlds. Previews come from matching source posts. Then choose the traits you want with each character."
+                ? "Explore different worlds. Choose the characters you recognize and want to follow. Artwork is independent of provider posts."
                 : "Choose starter keywords for this source, or add your own words below.")
                 .foregroundStyle(.secondary)
             if let focused = previewPick {
                 simpleExample(focused)
-                    .task(id: "\(provider.rawValue):\(focused.id)") {
-                        await loadExample(for: focused)
-                    }
                 if isRule34, selectedPicks.contains(focused.id) {
                     characterPairingSection(for: focused)
                 }
+            } else if isRule34 {
+                if let featured = suggestions.first {
+                    simpleExample(featured)
+                }
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 10)], spacing: 10) {
+            HStack {
+                Text(isRule34 ? "Character gallery" : "Explore topics")
+                    .font(.headline)
+                Spacer()
+                Text("\(selectedPicks.count) selected")
+                    .font(.caption.monospacedDigit().weight(.medium))
+                    .foregroundStyle(AppTheme.accent)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 12)], spacing: 12) {
                 ForEach(suggestions) { pick in
                     Button {
                         if selectedPicks.contains(pick.id) { selectedPicks.remove(pick.id) }
                         else { selectedPicks.insert(pick.id) }
                         focusedPick = pick.id
                     } label: {
-                        VStack(alignment: .leading, spacing: 10) {
-                            ZStack(alignment: .topTrailing) {
-                                RoundedRectangle(cornerRadius: 13).fill(AppTheme.gradient).opacity(0.38)
-                                if let post = cardExamples[pick.id] {
-                                    PosterView(url: post.thumbUrl.isEmpty ? post.cardPreviewURL : post.thumbUrl)
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 104)
-                                        .clipped()
-                                } else {
-                                    Image(systemName: pick.symbol)
-                                        .font(.system(size: 32, weight: .light))
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 104)
-                                }
-                                Image(systemName: selectedPicks.contains(pick.id) ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 21))
-                                    .foregroundStyle(selectedPicks.contains(pick.id) ? AppTheme.accent : .white)
-                                    .padding(8)
-                                    .background(.black.opacity(0.35), in: Circle())
-                                    .padding(6)
+                        ZStack(alignment: .bottomLeading) {
+                            StarterCinematicArtwork(pick: pick, localImage: characterArtwork[pick.id])
+                            LinearGradient(colors: [.clear, .black.opacity(0.35), .black.opacity(0.96)],
+                                           startPoint: .center, endPoint: .bottom)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(pick.context.uppercased())
+                                    .font(.system(size: 9, weight: .semibold)).tracking(1)
+                                    .foregroundStyle(.white.opacity(0.75))
+                                    .lineLimit(1)
+                                Text(pick.title).font(.system(.headline, design: .rounded, weight: .bold))
+                                    .foregroundStyle(.white).lineLimit(2)
                             }
-                            .frame(height: 104)
-                            .clipShape(RoundedRectangle(cornerRadius: 13))
-                            Text(pick.title).font(.headline).lineLimit(2)
-                            Text(pick.context).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            .padding(12)
                         }
-                        .padding(9)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .frame(minHeight: 161, alignment: .top)
-                        .background(AppTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 18))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: isRule34 ? 232 : 160)
+                        .clipShape(RoundedRectangle(cornerRadius: 18))
+                        .overlay(alignment: .topTrailing) {
+                            Image(systemName: selectedPicks.contains(pick.id) ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 23, weight: .semibold))
+                                .foregroundStyle(selectedPicks.contains(pick.id) ? AppTheme.accent : .white)
+                                .padding(8)
+                                .background(.black.opacity(0.55), in: Circle())
+                                .padding(8)
+                        }
                         .overlay(RoundedRectangle(cornerRadius: 18)
-                            .stroke(selectedPicks.contains(pick.id) ? AppTheme.accent : AppTheme.border, lineWidth: 1.5))
+                            .stroke(selectedPicks.contains(pick.id) ? AppTheme.accent : AppTheme.border,
+                                    lineWidth: selectedPicks.contains(pick.id) ? 2 : 1))
                     }
                     .buttonStyle(QuicktickPressStyle())
+                    .accessibilityLabel(pick.title + ", " + pick.context)
+                    .accessibilityAddTraits(selectedPicks.contains(pick.id) ? .isSelected : [])
                     .accessibilityIdentifier("simple-pick-\(pick.id)")
                 }
             }
-            .task(id: "\(provider.rawValue):\(setupMode.rawValue)") {
-                await loadCardExamples()
+            .task(id: provider.rawValue) {
+                guard isRule34 else { return }
+                for pick in suggestions {
+                    if Task.isCancelled { return }
+                    if let image = StarterArtworkStore.load(id: pick.id) {
+                        characterArtwork[pick.id] = image
+                    }
+                }
             }
             if isRule34 {
                 if !selectedPicks.isEmpty {
@@ -969,128 +994,64 @@ struct FirstRunSetupView: View {
     }
 
     private func simpleExample(_ pick: StarterTastePick) -> some View {
-        let preview = cardExamples[pick.id] ?? (examplePickID == pick.id ? examplePost : nil)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("Example post", systemImage: "rectangle.stack")
-                    .font(.headline)
-                Spacer()
-                if exampleLoading { ProgressView().tint(AppTheme.accent) }
-            }
+        VStack(alignment: .leading, spacing: 12) {
             ZStack(alignment: .bottomLeading) {
-                RoundedRectangle(cornerRadius: 17).fill(AppTheme.gradient).opacity(0.30)
-                if let preview,
-                   let url = URL(string: preview.thumbUrl.isEmpty
-                        ? preview.cardPreviewURL : preview.thumbUrl) {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image.resizable().scaledToFill()
-                        case .failure:
-                            Image(systemName: pick.symbol).resizable().scaledToFit()
-                                .padding(55).foregroundStyle(.white.opacity(0.65))
-                        default:
-                            Image(systemName: pick.symbol).resizable().scaledToFit()
-                                .padding(55).foregroundStyle(.white.opacity(0.65))
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 190)
-                    .clipped()
-                } else {
-                    Image(systemName: pick.symbol)
-                        .font(.system(size: 66, weight: .ultraLight))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                LinearGradient(colors: [.clear, .black.opacity(0.8)],
+                StarterCinematicArtwork(pick: pick, localImage: characterArtwork[pick.id])
+                LinearGradient(colors: [.clear, .black.opacity(0.25), .black.opacity(0.95)],
                                startPoint: .center, endPoint: .bottom)
-                Text(pick.title).font(.headline).padding(14)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("CHARACTER SPOTLIGHT")
+                        .font(.caption2.weight(.bold)).tracking(2)
+                        .foregroundStyle(.white.opacity(0.7))
+                    Text(pick.title).font(.system(.largeTitle, design: .rounded, weight: .heavy))
+                        .foregroundStyle(.white)
+                    Text(pick.context).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.8))
+                }.padding(20)
             }
-            .frame(height: 190)
-            .clipShape(RoundedRectangle(cornerRadius: 17))
-            if let exampleError {
-                Text(exampleError).font(.caption).foregroundStyle(.secondary)
+            .frame(height: 285)
+            .clipShape(RoundedRectangle(cornerRadius: 22))
+            HStack {
+                Button {
+                    if selectedPicks.contains(pick.id) { selectedPicks.remove(pick.id) }
+                    else { selectedPicks.insert(pick.id) }
+                    focusedPick = pick.id
+                } label: {
+                    Label(selectedPicks.contains(pick.id) ? "Selected" : "Select character",
+                          systemImage: selectedPicks.contains(pick.id) ? "checkmark" : "plus")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(AppTheme.accent)
+                if isRule34 {
+                    Button {
+                        artworkImportID = pick.id
+                        artworkError = nil
+                        importingArtwork = true
+                    } label: {
+                        Label("Artwork", systemImage: "photo.badge.plus")
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Import character artwork")
+                }
             }
-            Text("Important tags").font(.subheadline.weight(.semibold))
-            let observed = (preview?.tags ?? []).filter {
-                !["solo", "video", "highres", "2d_art", "3d_art"].contains($0)
+            if isRule34 {
+                if characterArtwork[pick.id] != nil {
+                    Text("Local artwork · assigned to this identity").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Artwork not included. Import an accurate, non-explicit character image from Files. This card never substitutes another character.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let artworkError { Text(artworkError).font(.caption).foregroundStyle(.orange) }
             }
-            let highlighted = Array(NSOrderedSet(array: pick.tags + Array(observed.prefix(6))).compactMap { $0 as? String })
-            Text(highlighted.prefix(8).map { "#"+$0 }.joined(separator: "  "))
+            Text(pick.tags.map { "#" + $0 }.joined(separator: "  "))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Selecting this example teaches QuickTick its identity and franchise or keyword. Extra image attributes are learned from your actual likes, not assumed from this preview.")
-                .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(14)
-        .background(AppTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 20))
+        .padding(10)
+        .background(AppTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 24))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("simple-example-post")
-    }
-
-    /// An image is evidence of the exact selected identity, not a generic
-    /// character illustration. Keep at most three live API requests at once
-    /// and cancel when onboarding leaves this page.
-    private func loadCardExamples() async {
-        guard isRule34 else { return }
-        let source = provider
-        let api = store.api
-        let choices = suggestions
-        for start in stride(from: 0, to: choices.count, by: 3) {
-            guard !Task.isCancelled else { return }
-            let end = min(start + 3, choices.count)
-            let batch = choices[start..<end].filter { cardExamples[$0.id] == nil }
-            await withTaskGroup(of: (String, Post?).self) { group in
-                for pick in batch {
-                    group.addTask {
-                        guard !Task.isCancelled else { return (pick.id, nil) }
-                        let page = try? await api.posts(provider: source,
-                            query: ParsedQuery(included: [pick.query], excluded: []),
-                            page: 1, sort: "popular")
-                        let match = page?.items.first { post in
-                            (!post.thumbUrl.isEmpty || !post.cardPreviewURL.isEmpty)
-                                && post.tags.map(RecommendationTagRules.canonical)
-                                    .contains(RecommendationTagRules.canonical(pick.query))
-                        }
-                        return (pick.id, match)
-                    }
-                }
-                for await (id, preview) in group {
-                    guard !Task.isCancelled else { return }
-                    if let preview { cardExamples[id] = preview }
-                }
-            }
-        }
-    }
-
-    private func loadExample(for pick: StarterTastePick) async {
-        examplePost = nil
-        examplePickID = pick.id
-        exampleError = nil
-        if let cached = cardExamples[pick.id] {
-            examplePost = cached
-            exampleLoading = false
-            return
-        }
-        exampleLoading = true
-        defer { exampleLoading = false }
-        do {
-            let result = try await store.api.posts(provider: provider,
-                query: ParsedQuery(included: [pick.query], excluded: []),
-                page: 1, sort: "popular")
-            guard !Task.isCancelled, focusedPick == pick.id else { return }
-            examplePost = result.items.first(where: {
-                (!$0.thumbUrl.isEmpty || !$0.cardPreviewURL.isEmpty)
-                    && $0.tags.map(RecommendationTagRules.canonical)
-                        .contains(RecommendationTagRules.canonical(pick.query))
-            })
-            if examplePost == nil { exampleError = "No live example available. The suggested tags can still be selected." }
-        } catch {
-            guard !Task.isCancelled, focusedPick == pick.id else { return }
-            exampleError = isRule34 && (rule34User.isEmpty || rule34Key.isEmpty)
-                ? "Add Rule34 credentials to see real post previews."
-                : "Preview unavailable. Your choices will still be saved."
-        }
     }
 
     private var interestsPage: some View {
@@ -1814,5 +1775,87 @@ struct BirthdayCelebrationView: View {
         .onAppear { animated = true }
         .preferredColorScheme(.dark)
         .accessibilityIdentifier("birthday-celebration")
+    }
+}
+
+
+/// Safe deterministic artwork fallback. Artwork never comes from live feed posts.
+private struct StarterCinematicArtwork: View {
+    let pick: StarterTastePick
+    let localImage: UIImage?
+
+    private var accent: Color {
+        switch pick.context {
+        case "Super Mario": return Color(red: 0.83, green: 0.18, blue: 0.24)
+        case "Sonic": return Color(red: 0.18, green: 0.38, blue: 0.9)
+        case "Zelda": return Color(red: 0.19, green: 0.53, blue: 0.38)
+        case "Final Fantasy": return Color(red: 0.47, green: 0.35, blue: 0.77)
+        case "Metroid": return Color(red: 0.92, green: 0.43, blue: 0.18)
+        default: return AppTheme.accent
+        }
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+                Color.black
+                RadialGradient(colors: [accent.opacity(0.8), accent.opacity(0.15), .black],
+                               center: .top, startRadius: 0, endRadius: max(proxy.size.width, proxy.size.height))
+                if let localImage {
+                    Image(uiImage: localImage).resizable().scaledToFit()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                } else {
+                    VStack(spacing: 10) {
+                        Image(systemName: pick.symbol)
+                            .font(.system(size: min(76, proxy.size.width * 0.36), weight: .ultraLight))
+                            .foregroundStyle(.white.opacity(0.85))
+                        Text("ARTWORK NOT ADDED")
+                            .font(.system(size: 9, weight: .semibold)).tracking(1)
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
+                    .offset(y: -15)
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .clipped()
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Import bounded non-feed artwork by stable character ID; no network or credentials.
+@MainActor private enum StarterArtworkStore {
+    private static func file(id: String) throws -> URL {
+        guard StarterTastePick.characters.contains(where: { $0.id == id }) else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        let base = try FileManager.default.url(for: .applicationSupportDirectory,
+                                               in: .userDomainMask, appropriateFor: nil, create: true)
+        let folder = base.appendingPathComponent("StarterCharacterArtwork", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent(id).appendingPathExtension("jpg")
+    }
+    static func load(id: String) -> UIImage? {
+        guard let url = try? file(id: id) else { return nil }
+        return UIImage(contentsOfFile: url.path)
+    }
+    static func importImage(_ url: URL, id: String) throws -> UIImage {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL,
+                        [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0,
+                        [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                         kCGImageSourceCreateThumbnailWithTransform: true,
+                         kCGImageSourceThumbnailMaxPixelSize: 1024,
+                         kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let result = UIImage(cgImage: image)
+        guard let data = result.jpegData(compressionQuality: 0.88) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        try data.write(to: file(id: id), options: .atomic)
+        return result
     }
 }
