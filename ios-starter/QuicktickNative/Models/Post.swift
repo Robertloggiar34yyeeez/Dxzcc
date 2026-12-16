@@ -29,6 +29,7 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
     let id: String
     let provider: String
     var score: Double = 0
+    var contentRating: String? = nil
     var tags: [String] = []
     var mediaUrl: String = ""
     var previewUrl: String = ""
@@ -190,7 +191,7 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case key, id, provider, score, tags, mediaUrl, previewUrl, thumbUrl, pageUrl, type, embedUrl, width, height, caption, creator, category, createdAt
-        case seriesID, seriesTitle, seriesPosterURL, episodePosterURL, episodeCoverURL, attachmentSummaries
+        case seriesID, seriesTitle, seriesPosterURL, episodePosterURL, episodeCoverURL, attachmentSummaries, contentRating
     }
 
     init(key: String, id: String, provider: String, score: Double = 0, tags: [String] = [], mediaUrl: String = "", previewUrl: String = "", thumbUrl: String = "", pageUrl: String = "", type: String = "", embedUrl: String? = nil) {
@@ -205,6 +206,7 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
         provider = try c.decode(String.self, forKey: .provider)
         key = try c.decodeIfPresent(String.self, forKey: .key) ?? "\(provider.lowercased()):\(id)"
         score = try c.decodeIfPresent(Double.self, forKey: .score) ?? 0
+        contentRating = try c.decodeIfPresent(String.self, forKey: .contentRating)
         tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         mediaUrl = try c.decodeIfPresent(String.self, forKey: .mediaUrl) ?? ""
         previewUrl = try c.decodeIfPresent(String.self, forKey: .previewUrl) ?? ""

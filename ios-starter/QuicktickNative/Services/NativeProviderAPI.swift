@@ -505,6 +505,8 @@ enum NativeProviderAPI {
                                 ?? mediaURL(text(row["preview_url"]), provider: .rule34)?.absoluteString ?? "",
                             thumbUrl: mediaURL(text(row["preview_url"]), provider: .rule34)?.absoluteString ?? "",
                             pageUrl: "https://rule34.xxx/index.php?page=post&s=view&id=\(id)", type: type(media.absoluteString))
+            let rating = text(row["rating"]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            post.contentRating = rating.isEmpty ? nil : rating
             let width = number(row["width"]), height = number(row["height"])
             if width > 0, height > 0 { post.width = width; post.height = height }
             post.createdAt = number(row["created_at"]); return post

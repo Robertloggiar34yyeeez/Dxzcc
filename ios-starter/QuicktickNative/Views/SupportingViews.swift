@@ -1,8 +1,6 @@
 import SwiftUI
 import SafariServices
 import UIKit
-import UniformTypeIdentifiers
-import ImageIO
 
 struct CommentsView: View {
     @EnvironmentObject private var store: AppStore
@@ -540,7 +538,7 @@ enum TasteTagSuggestions {
 /// A one-time native welcome flow. Credential secrets go to Keychain through
 /// AppStore; only the non-secret completion flag goes to UserDefaults.
 
-// Stable identities. Onboarding artwork is keyed by ID, never by a feed search result.
+// Stable identities; previews must match the exact character and be non-explicit.
 struct StarterTastePick: Identifiable, Sendable {
     let id: String
     let title: String
@@ -566,8 +564,48 @@ struct StarterTastePick: Identifiable, Sendable {
         .init(id: "knuckles", title: "Knuckles", context: "Sonic", query: "knuckles_the_echidna", tags: ["knuckles_the_echidna", "sonic_the_hedgehog"], symbol: "hare"),
         .init(id: "shadow", title: "Shadow", context: "Sonic", query: "shadow_the_hedgehog", tags: ["shadow_the_hedgehog", "sonic_the_hedgehog"], symbol: "moon.stars"),
         .init(id: "kratos", title: "Kratos", context: "God of War", query: "kratos", tags: ["kratos", "god_of_war"], symbol: "shield", suggestedAttributes: ["muscular_male", "beard", "armor"]),
-        .init(id: "bowser", title: "Bowser", context: "Super Mario", query: "bowser", tags: ["bowser", "super_mario_bros"], symbol: "flame")
+        .init(id: "bowser", title: "Bowser", context: "Super Mario", query: "bowser", tags: ["bowser", "super_mario_bros"], symbol: "flame"),
+        .init(id: "mercy", title: "Mercy", context: "Overwatch", query: "mercy_(overwatch)", tags: ["mercy_(overwatch)", "overwatch"], symbol: "cross.case"),
+        .init(id: "chunli", title: "Chun-Li", context: "Street Fighter", query: "chun-li", tags: ["chun-li", "street_fighter"], symbol: "bolt"),
+        .init(id: "jill", title: "Jill Valentine", context: "Resident Evil", query: "jill_valentine", tags: ["jill_valentine", "resident_evil"], symbol: "shield"),
+        .init(id: "ahri", title: "Ahri", context: "League of Legends", query: "ahri", tags: ["ahri", "league_of_legends"], symbol: "sparkles"),
+        .init(id: "twob", title: "2B", context: "NieR", query: "2b_(nier_automata)", tags: ["2b_(nier_automata)", "nier_automata"], symbol: "moon.stars"),
+        .init(id: "shepard", title: "Commander Shepard", context: "Mass Effect", query: "commander_shepard", tags: ["commander_shepard", "mass_effect"], symbol: "star.circle"),
+        .init(id: "yor", title: "Yor Forger", context: "Spy × Family", query: "yor_forger", tags: ["yor_forger", "spy_x_family"], symbol: "star"),
+        .init(id: "robin", title: "Nico Robin", context: "One Piece", query: "nico_robin", tags: ["nico_robin", "one_piece"], symbol: "book"),
+        .init(id: "motoko", title: "Motoko Kusanagi", context: "Ghost in the Shell", query: "kusanagi_motoko", tags: ["kusanagi_motoko", "ghost_in_the_shell"], symbol: "bolt"),
+        .init(id: "faye", title: "Faye Valentine", context: "Cowboy Bebop", query: "faye_valentine", tags: ["faye_valentine", "cowboy_bebop"], symbol: "star"),
+        .init(id: "riza", title: "Riza Hawkeye", context: "Fullmetal Alchemist", query: "riza_hawkeye", tags: ["riza_hawkeye", "fullmetal_alchemist"], symbol: "shield"),
+        .init(id: "jaina", title: "Jaina Proudmoore", context: "Warcraft", query: "jaina_proudmoore", tags: ["jaina_proudmoore", "warcraft"], symbol: "snowflake"),
+        .init(id: "leia", title: "Leia Organa", context: "Star Wars", query: "leia_organa", tags: ["leia_organa", "star_wars"], symbol: "star.circle"),
+        .init(id: "storm", title: "Storm", context: "X-Men", query: "storm_(marvel)", tags: ["storm_(marvel)", "x-men"], symbol: "cloud.bolt"),
+        .init(id: "widowmaker", title: "Widowmaker", context: "Overwatch", query: "widowmaker", tags: ["widowmaker", "overwatch"], symbol: "scope"),
+        .init(id: "cammy", title: "Cammy", context: "Street Fighter", query: "cammy_white", tags: ["cammy_white", "street_fighter"], symbol: "bolt"),
+        .init(id: "ada", title: "Ada Wong", context: "Resident Evil", query: "ada_wong", tags: ["ada_wong", "resident_evil"], symbol: "shield"),
+        .init(id: "missfortune", title: "Miss Fortune", context: "League of Legends", query: "miss_fortune", tags: ["miss_fortune", "league_of_legends"], symbol: "star"),
+        .init(id: "a2", title: "A2", context: "NieR", query: "a2_(nier_automata)", tags: ["a2_(nier_automata)", "nier_automata"], symbol: "moon.stars"),
+        .init(id: "liara", title: "Liara T'Soni", context: "Mass Effect", query: "liara_t'soni", tags: ["liara_t'soni", "mass_effect"], symbol: "sparkles"),
+        .init(id: "loid", title: "Loid Forger", context: "Spy × Family", query: "loid_forger", tags: ["loid_forger", "spy_x_family"], symbol: "person"),
+        .init(id: "hancock", title: "Boa Hancock", context: "One Piece", query: "boa_hancock", tags: ["boa_hancock", "one_piece"], symbol: "crown"),
+        .init(id: "yoruichi", title: "Yoruichi Shihōin", context: "Bleach", query: "shihouin_yoruichi", tags: ["shihouin_yoruichi", "bleach"], symbol: "bolt"),
+        .init(id: "nina", title: "Nina Williams", context: "Tekken", query: "nina_williams", tags: ["nina_williams", "tekken"], symbol: "bolt")
     ]
+    // Never use a different character, an unrated item or a video as a card.
+    func preferredPreview(in posts: [Post]) -> Post? {
+        posts.filter { post in
+            guard post.providerKey == .rule34,
+                  let rating = post.contentRating?.lowercased(),
+                  ["g", "general", "s", "safe"].contains(rating),
+                  ["image", "gif"].contains(post.type.lowercased()),
+                  post.tags.contains(where: { $0.lowercased() == query.lowercased() })
+            else { return false }
+            return !post.previewImageURLs.isEmpty ||
+                (post.type.lowercased() == "gif" && URL(string: post.mediaUrl)?.scheme == "https")
+        }.sorted { a, b in
+            a.score == b.score ? a.stableID < b.stableID : a.score > b.score
+        }.first
+    }
+
     // Suggestions are *options*, never personality assumptions derived from a
     // character's name. Only manually selected pairs influence rankings.
     static let dynamics: [(label: String, tag: String)] = [
@@ -611,10 +649,10 @@ struct FirstRunSetupView: View {
     @State private var selectedAttributes: Set<String> = []
     @State private var characterPairings: [String: Set<String>] = [:]
     @State private var focusedPick: String?
-    @State private var characterArtwork: [String: UIImage] = [:]
-    @State private var artworkImportID: String?
-    @State private var importingArtwork = false
-    @State private var artworkError: String?
+    @State private var cardExamples: [String: Post] = [:]
+    @State private var checkedPreviewIDs = Set<String>()
+    @State private var galleryFranchise: String?
+    @State private var galleryLimit = 12
     private enum SetupMode: String, CaseIterable, Hashable, Sendable { case simple = "Simple", advanced = "Advanced" }
     private var suggestions: [StarterTastePick] {
         isRule34 ? StarterTastePick.characters : StarterTastePick.keywords
@@ -623,6 +661,35 @@ struct FirstRunSetupView: View {
         suggestions.first(where: { $0.id == focusedPick })
     }
 
+    private var franchiseNames: [String] {
+        Array(Set(suggestions.map(\.context))).sorted()
+    }
+    private var orderedGallery: [StarterTastePick] {
+        guard isRule34 else { return suggestions }
+        if let galleryFranchise { return suggestions.filter { $0.context == galleryFranchise } }
+        // Round-robin worlds so the first screen is not dominated by one franchise.
+        var order: [String] = []
+        for pick in suggestions where !order.contains(pick.context) { order.append(pick.context) }
+        let groups = Dictionary(grouping: suggestions, by: \.context)
+        let rounds = groups.values.map(\.count).max() ?? 0
+        var result: [StarterTastePick] = []
+        for index in 0..<rounds {
+            for name in order {
+                if let group = groups[name], index < group.count { result.append(group[index]) }
+            }
+        }
+        return result
+    }
+    private var galleryPicks: [StarterTastePick] {
+        Array(orderedGallery.prefix(galleryLimit))
+    }
+    private var previewLoadPicks: [StarterTastePick] {
+        var result = galleryPicks
+        if let focused = previewPick, !result.contains(where: { $0.id == focused.id }) {
+            result.insert(focused, at: 0)
+        }
+        return result
+    }
     private var isRule34: Bool { provider == .rule34 }
     private let steps = 4
     private let spring = Animation.spring(response: 0.38, dampingFraction: 0.84)
@@ -708,17 +775,6 @@ struct FirstRunSetupView: View {
         .interactiveDismissDisabled()
         .preferredColorScheme(.dark)
         .onAppear { provider = store.selectedProvider }
-        .fileImporter(isPresented: $importingArtwork, allowedContentTypes: [.image]) { result in
-            guard let id = artworkImportID else { return }
-            artworkImportID = nil
-            do {
-                let url = try result.get()
-                characterArtwork[id] = try StarterArtworkStore.importImage(url, id: id)
-                artworkError = nil
-            } catch {
-                artworkError = "Could not import artwork. Choose a valid image from Files."
-            }
-        }
     }
 
     private func navigate(_ next: Int) {
@@ -817,7 +873,7 @@ struct FirstRunSetupView: View {
             Text(isRule34 ? "Choose your characters" : "Which topics interest you?")
                 .font(.system(.largeTitle, design: .rounded, weight: .heavy))
             Text(isRule34
-                ? "Explore different worlds. Choose the characters you recognize and want to follow. Artwork is independent of provider posts."
+                ? "Explore different worlds. Select characters you recognize. Non-explicit, identity-matched previews load automatically when available."
                 : "Choose starter keywords for this source, or add your own words below.")
                 .foregroundStyle(.secondary)
             if let focused = previewPick {
@@ -829,7 +885,7 @@ struct FirstRunSetupView: View {
                     .tint(AppTheme.accent)
                 }
             } else if isRule34 {
-                if let featured = suggestions.first {
+                if let featured = galleryPicks.first {
                     simpleExample(featured)
                 }
             }
@@ -841,15 +897,26 @@ struct FirstRunSetupView: View {
                     .font(.caption.monospacedDigit().weight(.medium))
                     .foregroundStyle(AppTheme.accent)
             }
+            if isRule34 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        franchiseFilter("All worlds", value: nil)
+                        ForEach(franchiseNames, id: \.self) { name in
+                            franchiseFilter(name, value: name)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("simple-franchise-filters")
+            }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 12)], spacing: 12) {
-                ForEach(suggestions) { pick in
+                ForEach(galleryPicks) { pick in
                     Button {
                         if selectedPicks.contains(pick.id) { selectedPicks.remove(pick.id) }
                         else { selectedPicks.insert(pick.id) }
                         focusedPick = pick.id
                     } label: {
                         ZStack(alignment: .bottomLeading) {
-                            StarterCinematicArtwork(pick: pick, localImage: characterArtwork[pick.id])
+                            StarterCinematicArtwork(pick: pick, post: cardExamples[pick.id], animate: false)
                             LinearGradient(colors: [.clear, .black.opacity(0.35), .black.opacity(0.96)],
                                            startPoint: .center, endPoint: .bottom)
                             VStack(alignment: .leading, spacing: 3) {
@@ -883,14 +950,18 @@ struct FirstRunSetupView: View {
                     .accessibilityIdentifier("simple-pick-\(pick.id)")
                 }
             }
-            .task(id: provider.rawValue) {
-                guard isRule34 else { return }
-                for pick in suggestions {
-                    if Task.isCancelled { return }
-                    if let image = StarterArtworkStore.load(id: pick.id) {
-                        characterArtwork[pick.id] = image
-                    }
+            .task(id: provider.rawValue + ":" + previewLoadPicks.map(\.id).joined(separator: ",")) {
+                await loadCardExamples(previewLoadPicks)
+            }
+            if isRule34 && galleryPicks.count < orderedGallery.count {
+                Button {
+                    galleryLimit += 12
+                } label: {
+                    Label("Show more characters", systemImage: "chevron.down")
+                        .frame(maxWidth: .infinity, minHeight: 34)
                 }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("simple-show-more-characters")
             }
             if isRule34 {
                 if !selectedPicks.isEmpty {
@@ -938,6 +1009,50 @@ struct FirstRunSetupView: View {
                   text: $interests)
             input("Not into", subtitle: "Always exclude these tags or keywords from Recommended.",
                   placeholder: "Things to avoid", text: $avoid)
+        }
+    }
+
+    private func franchiseFilter(_ title: String, value: String?) -> some View {
+        Button {
+            galleryFranchise = value
+            galleryLimit = 12
+            focusedPick = nil
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .foregroundStyle(galleryFranchise == value ? Color.white : Color.secondary)
+                .background(galleryFranchise == value ? AppTheme.accent : AppTheme.elevatedSurface, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(galleryFranchise == value ? .isSelected : [])
+    }
+
+    private func loadCardExamples(_ picks: [StarterTastePick]) async {
+        guard isRule34, store.rememberedProviderAccess || (!rule34User.isEmpty && !rule34Key.isEmpty) else { return }
+        let api = store.api
+        let pending = picks.filter { !checkedPreviewIDs.contains($0.id) }
+        for start in stride(from: 0, to: pending.count, by: 3) {
+            guard !Task.isCancelled else { return }
+            let batch = pending[start..<min(start + 3, pending.count)]
+            await withTaskGroup(of: (String, Post?, Bool).self) { group in
+                for pick in batch {
+                    group.addTask {
+                        guard !Task.isCancelled else { return (pick.id, nil, false) }
+                        do {
+                            let page = try await api.posts(provider: .rule34,
+                                query: ParsedQuery(included: [pick.query, "rating:safe"], excluded: []),
+                                page: 1, sort: "popular")
+                            return (pick.id, pick.preferredPreview(in: page.items), true)
+                        } catch { return (pick.id, nil, false) }
+                    }
+                }
+                for await (id, preview, completed) in group {
+                    guard !Task.isCancelled else { group.cancelAll(); return }
+                    if completed { checkedPreviewIDs.insert(id) }
+                    if let preview { cardExamples[id] = preview }
+                }
+            }
         }
     }
 
@@ -999,7 +1114,7 @@ struct FirstRunSetupView: View {
     private func simpleExample(_ pick: StarterTastePick) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             ZStack(alignment: .bottomLeading) {
-                StarterCinematicArtwork(pick: pick, localImage: characterArtwork[pick.id])
+                StarterCinematicArtwork(pick: pick, post: cardExamples[pick.id], animate: !reduceMotion)
                 LinearGradient(colors: [.clear, .black.opacity(0.25), .black.opacity(0.95)],
                                startPoint: .center, endPoint: .bottom)
                 VStack(alignment: .leading, spacing: 5) {
@@ -1027,26 +1142,10 @@ struct FirstRunSetupView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(AppTheme.accent)
                 .accessibilityIdentifier("simple-featured-select")
-                if isRule34 {
-                    Button {
-                        artworkImportID = pick.id
-                        artworkError = nil
-                        importingArtwork = true
-                    } label: {
-                        Label("Artwork", systemImage: "photo.badge.plus")
-                    }
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel("Import character artwork")
-                }
             }
-            if isRule34 {
-                if characterArtwork[pick.id] != nil {
-                    Text("Local artwork · assigned to this identity").font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Text("Artwork not included. Import an accurate, non-explicit character image from Files. This card never substitutes another character.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                if let artworkError { Text(artworkError).font(.caption).foregroundStyle(.orange) }
+            if isRule34 && cardExamples[pick.id] == nil {
+                Text("Preview loads automatically when a matching non-explicit image is available. You can select this character without a preview.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Text(pick.tags.map { "#" + $0 }.joined(separator: "  "))
                 .font(.caption).foregroundStyle(.secondary)
@@ -1786,7 +1885,17 @@ struct BirthdayCelebrationView: View {
 /// Safe deterministic artwork fallback. Artwork never comes from live feed posts.
 private struct StarterCinematicArtwork: View {
     let pick: StarterTastePick
-    let localImage: UIImage?
+    let post: Post?
+    let animate: Bool
+    @State private var still: UIImage?
+    @State private var renderedID: String?
+
+    private var gifURL: URL? {
+        guard animate, let post, post.type.lowercased() == "gif",
+              let url = URL(string: post.mediaUrl), url.scheme == "https",
+              url.pathExtension.lowercased() == "gif" else { return nil }
+        return url
+    }
 
     private var accent: Color {
         switch pick.context {
@@ -1805,8 +1914,8 @@ private struct StarterCinematicArtwork: View {
                 Color.black
                 RadialGradient(colors: [accent.opacity(0.8), accent.opacity(0.15), .black],
                                center: .top, startRadius: 0, endRadius: max(proxy.size.width, proxy.size.height))
-                if let localImage {
-                    Image(uiImage: localImage).resizable().scaledToFit()
+                if let still, let post, renderedID == post.stableID {
+                    Image(uiImage: still).resizable().scaledToFill()
                         .frame(width: proxy.size.width, height: proxy.size.height)
                 } else {
                     VStack(spacing: 10) {
@@ -1814,54 +1923,43 @@ private struct StarterCinematicArtwork: View {
                             .font(.system(size: min(76, proxy.size.width * 0.36), weight: .ultraLight))
                             .foregroundStyle(.white.opacity(0.85))
                         if StarterTastePick.characters.contains(where: { $0.id == pick.id }) {
-                            Text("ARTWORK NOT ADDED")
+                            Text("CHARACTER PREVIEW")
                                 .font(.system(size: 9, weight: .semibold)).tracking(1)
                                 .foregroundStyle(.white.opacity(0.65))
                         }
                     }
                     .offset(y: -15)
                 }
+                if let gifURL {
+                    AnimatedGIFSurface(url: gifURL, pixels: 480, frameLimit: 36)
+                        .id(gifURL)
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .clipped()
+        }
+        .task(id: post?.stableID) {
+            still = nil
+            renderedID = nil
+            guard let post else { return }
+            var candidates = post.previewImageURLs
+            if post.type.lowercased() == "gif", URL(string: post.mediaUrl)?.pathExtension.lowercased() == "gif",
+               !candidates.contains(post.mediaUrl) {
+                candidates.append(post.mediaUrl)
+            }
+            for raw in candidates {
+                guard !Task.isCancelled else { return }
+                guard URL(string: raw)?.scheme == "https" else { continue }
+                if let decoded = try? await MediaImagePipeline.shared.image(raw: raw, pixels: animate ? 768 : 512),
+                   !Task.isCancelled {
+                    still = UIImage(cgImage: decoded.image)
+                    renderedID = post.stableID
+                    return
+                }
+            }
         }
         .accessibilityHidden(true)
     }
 }
 
-/// Import bounded non-feed artwork by stable character ID; no network or credentials.
-@MainActor private enum StarterArtworkStore {
-    private static func file(id: String) throws -> URL {
-        guard StarterTastePick.characters.contains(where: { $0.id == id }) else {
-            throw CocoaError(.fileWriteInvalidFileName)
-        }
-        let base = try FileManager.default.url(for: .applicationSupportDirectory,
-                                               in: .userDomainMask, appropriateFor: nil, create: true)
-        let folder = base.appendingPathComponent("StarterCharacterArtwork", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder.appendingPathComponent(id).appendingPathExtension("jpg")
-    }
-    static func load(id: String) -> UIImage? {
-        guard let url = try? file(id: id) else { return nil }
-        return UIImage(contentsOfFile: url.path) ?? UIImage(named: "starter-character-" + id)
-    }
-    static func importImage(_ url: URL, id: String) throws -> UIImage {
-        let access = url.startAccessingSecurityScopedResource()
-        defer { if access { url.stopAccessingSecurityScopedResource() } }
-        guard let source = CGImageSourceCreateWithURL(url as CFURL,
-                        [kCGImageSourceShouldCache: false] as CFDictionary),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0,
-                        [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                         kCGImageSourceCreateThumbnailWithTransform: true,
-                         kCGImageSourceThumbnailMaxPixelSize: 1024,
-                         kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        let result = UIImage(cgImage: image)
-        guard let data = result.jpegData(compressionQuality: 0.88) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        try data.write(to: file(id: id), options: .atomic)
-        return result
-    }
-}

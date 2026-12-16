@@ -437,6 +437,7 @@ final class NavigationTests: XCTestCase {
         next.tap()
         XCTAssertTrue(app.staticTexts["Choose your characters"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.otherElements["simple-example-post"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Import character artwork"].exists)
         let featured = app.buttons["simple-featured-select"]
         XCTAssertTrue(featured.waitForExistence(timeout: 5))
         if !featured.isHittable { app.swipeUp() }
