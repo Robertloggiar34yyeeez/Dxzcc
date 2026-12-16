@@ -24,6 +24,23 @@ private final class MediaProtocol: URLProtocol, @unchecked Sendable {
 }
 
 final class MediaResolverTests: XCTestCase {
+    func testExplicitRetryFetchesAgainRatherThanUsingCache() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MediaProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let resolver = MediaResolver(api: QuicktickAPIClient(baseURL: URL(string: "https://example.invalid"), session: session))
+        let post = Post(key: "eporner:retry", id: "retry", provider: "Eporner", type: "video")
+        let before = MediaProtocol.counter.value
+        _ = try await resolver.resolve(post)
+        let first = MediaProtocol.counter.value
+        XCTAssertGreaterThan(first, before)
+        _ = try await resolver.resolve(post)
+        XCTAssertEqual(MediaProtocol.counter.value, first)
+        _ = try await resolver.resolve(post, refresh: true)
+        XCTAssertGreaterThan(MediaProtocol.counter.value, first)
+    }
+
     func testConcurrentPrewarmAndPlaybackShareOneMediaRequest() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MediaProtocol.self]
