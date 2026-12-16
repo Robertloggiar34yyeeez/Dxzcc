@@ -24,8 +24,9 @@ actor MediaResolver {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--ui-testing"), URL(string: post.mediaUrl)?.isFileURL == true { fresh = post }
             #endif
+            cache.removeValue(forKey: key)
             cache.removeValue(forKey: identity(fresh))
-            let value = try await fetch(fresh, hanimeVariant: hanimeVariant)
+            let value = try await fetch(fresh, hanimeVariant: hanimeVariant, bypassCache: true)
             try Task.checkCancellation()
             cache[key] = (value, .now)
             return value
@@ -54,8 +55,8 @@ actor MediaResolver {
         }
     }
 
-    private func fetch(_ post: Post, hanimeVariant: Int = 0) async throws -> ResolvedMedia {
-        if let (media, date) = cache[identity(post)], Date().timeIntervalSince(date) < 180 { return media }
+    private func fetch(_ post: Post, hanimeVariant: Int = 0, bypassCache: Bool = false) async throws -> ResolvedMedia {
+        if !bypassCache, let (media, date) = cache[identity(post)], Date().timeIntervalSince(date) < 180 { return media }
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--ui-testing"), URL(string: post.mediaUrl)?.isFileURL == true { return ResolvedMedia(mediaUrl: post.mediaUrl, type: post.type) }
         #endif
