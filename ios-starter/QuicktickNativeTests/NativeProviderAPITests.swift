@@ -216,7 +216,7 @@ private final class NativeProviderProtocol: URLProtocol, @unchecked Sendable {
         else if host == "api.rule34.xxx", path == "/autocomplete.php" { payload = #"[{"value":"engineering","label":"engineering (12)","count":12}]"# }
         else if host == "api.rule34.xxx" {
             let comments = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "s" && $0.value == "comment" } == true
-            payload = comments ? #"<comments><comment id="7" creator="Fixture" body="A &amp; B" /></comments>"# : #"[{"id":1,"score":9,"tags":"engineering car","width":1920,"height":1080,"file_url":"https://media.rule34.xxx/clip.mp4","preview_url":"https://media.rule34.xxx/clip.jpg"}]"#
+            payload = comments ? #"<comments><comment id="7" creator="Fixture" body="A &amp; B" /></comments>"# : #"[{"id":1,"score":9,"rating":"s","tags":"engineering car","width":1920,"height":1080,"file_url":"https://media.rule34.xxx/clip.mp4","preview_url":"https://media.rule34.xxx/clip.jpg"}]"#
         } else if host == "www.eporner.com", path.contains("/embed/") { payload = #"<html><script>var hash='00112233445566778899aabbccddeeff';</script></html>"# }
         else if host == "www.eporner.com", path.contains("/xhr/video/") { payload = #"{"sources":{"mp4":{"360p":{"src":"https://cdn.eporner.com/small.mp4"},"1080p":{"src":"https://cdn.eporner.com/full.mp4"}}}}"# }
         else if host == "www.eporner.com" {
@@ -435,6 +435,15 @@ final class NativeProviderAPITests: XCTestCase {
                       "Scrolling past an Erome album summary must not begin video resolution")
         XCTAssertEqual(summaries.first?.caption, "City portrait")
         XCTAssertEqual(summaries.first?.creator, "Creator")
+    }
+
+    func testEromeMixedAlbumAnchorStylesAndNestedVideoBadge() {
+        let listing = #"<div id="albums"><a class="album-link" href="/a/FIRST">First</a><div class="album"><a class="album-title" href="/a/SECOND">Second</a><img class="album-thumbnail" src="https://s7.erome.com/123/SECOND/poster.jpg"><span class="album-videos"><i class="icon-video"></i> 2</span></div><a href="https://evil.invalid/a/THIRD">External</a></div>"#
+        XCTAssertEqual(EromePublicCatalog.albumLinks(listing).map(\.path), ["/a/FIRST", "/a/SECOND"])
+        let summaries = EromePublicCatalog.albumSummaries(listing)
+        XCTAssertEqual(summaries.map(\.id), ["SECOND"])
+        XCTAssertEqual(summaries.first?.type, "video")
+        XCTAssertTrue(summaries.first?.isUnresolvedEromePreview == true)
     }
 
     func testEromeImmersiveHydratesPlayablesFromAlbumSummaries() async throws {
@@ -1834,7 +1843,13 @@ final class NativeProviderAPITests: XCTestCase {
         let media = try await api.resolveMedia(post)
         XCTAssertEqual(media.mediaUrl, "https://cdn.pornhub.com/valid.m3u8")
         XCTAssertEqual(media.type, "hls")
-        XCTAssertEqual(NativeProviderProtocol.log.snapshot().filter { $0.url?.path == "/view_video.php" }.count, 1)
+        let requests = NativeProviderProtocol.log.snapshot().filter {
+            $0.url?.path == "/view_video.php" || $0.url?.path == "/removed-definition"
+        }
+        XCTAssertEqual(requests.filter { $0.url?.path == "/view_video.php" }.count, 1)
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertTrue(requests.allSatisfy { $0.cachePolicy == .reloadIgnoringLocalCacheData },
+                      "Short-lived media metadata must not be served from a stale local HTTP cache")
     }
     func testPornhubAcceptsExplicitSignedCDNStreamWithoutFileExtension() async throws {
         let (api, session) = client(); defer { session.invalidateAndCancel() }
@@ -1844,12 +1859,54 @@ final class NativeProviderAPITests: XCTestCase {
         XCTAssertEqual(media.mediaUrl, "https://vid-cdn.phncdn.com/signed/abc123?expires=123&token=xyz")
         XCTAssertEqual(media.type, "hls")
     }
+    func testOnboardingReferenceArtworkDoesNotRequireProviderCredentials() throws {
+        let tifa = try XCTUnwrap(StarterReferenceCatalog.publisherArtwork(for: "tifa"))
+        XCTAssertEqual(tifa.imageURL.host, "fyre.cdn.sewest.net")
+        XCTAssertTrue(tifa.imageURL.path.contains("tifa-headshot"))
+        XCTAssertEqual(tifa.credit, "Square Enix")
+        let aerith = try XCTUnwrap(StarterReferenceCatalog.publisherArtwork(for: "aerith"))
+        XCTAssertNotEqual(tifa.imageURL, aerith.imageURL)
+        let lookup = try XCTUnwrap(StarterReferenceCatalog.lookupURL(for: "mario"))
+        let params = URLComponents(url: lookup, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertEqual(params.first(where: { $0.name == "titles" })?.value, "Mario")
+        XCTAssertEqual(params.first(where: { $0.name == "pilicense" })?.value, "free")
+        XCTAssertFalse(params.contains { $0.name == "api_key" })
+        let correct = Data(#"{"query":{"pages":[{"title":"Mario","pageimage":"Mario-art.png","thumbnail":{"source":"https://upload.wikimedia.org/example.png"}}]}}"#.utf8)
+        XCTAssertNotNil(StarterReferenceCatalog.decode(correct, for: "mario"))
+        XCTAssertNil(StarterReferenceCatalog.decode(correct, for: "tifa"))
+        let wrongHost = Data(#"{"query":{"pages":[{"title":"Mario","pageimage":"Mario-art.png","thumbnail":{"source":"https://example.invalid/art.png"}}]}}"#.utf8)
+        XCTAssertNil(StarterReferenceCatalog.decode(wrongHost, for: "mario"))
+        let costume = Data(#"{"query":{"pages":[{"title":"Mario","pageimage":"Mario-cosplay.png","thumbnail":{"source":"https://upload.wikimedia.org/example.png"}}]}}"#.utf8)
+        XCTAssertNil(StarterReferenceCatalog.decode(costume, for: "mario"))
+    }
+
+    func testOnboardingPreviewRequiresExactIdentityAndNonExplicitRating() throws {
+        let pick = try XCTUnwrap(StarterTastePick.characters.first(where: { $0.id == "mario" }))
+        func fixture(_ id: String, score: Double, tags: [String], rating: String?, type: String = "image") -> Post {
+            var post = Post(key: "rule34:" + id, id: id, provider: "Rule34", score: score, tags: tags,
+                            mediaUrl: "https://example.invalid/image.jpg", type: type)
+            post.contentRating = rating
+            return post
+        }
+        let preferred = fixture("correct", score: 20, tags: [pick.query], rating: "s")
+        let lower = fixture("lower", score: 5, tags: [pick.query], rating: "safe")
+        let wrong = fixture("wrong", score: 100, tags: ["super_mario_bros"], rating: "s")
+        let unknown = fixture("unknown", score: 200, tags: [pick.query], rating: nil)
+        let blocked = fixture("blocked", score: 300, tags: [pick.query], rating: "e")
+        let video = fixture("video", score: 400, tags: [pick.query], rating: "s", type: "video")
+        XCTAssertEqual(pick.preferredPreview(in: [wrong, unknown, blocked, video, lower, preferred])?.id, preferred.id)
+        XCTAssertNil(pick.preferredPreview(in: [wrong, unknown, blocked, video]))
+        XCTAssertGreaterThan(Set(StarterTastePick.characters.map(\.context)).count, 20)
+        XCTAssertEqual(Set(StarterTastePick.characters.map(\.id)).count, StarterTastePick.characters.count)
+    }
+
     func testRule34BatchIsSmallAndStillIncludesNextPageMetadata() async throws {
         let (api, session) = client(); defer { session.invalidateAndCancel() }
         for immersive in [false, true] {
             let page = try await api.posts(provider: .rule34, query: QueryParser.parse(""), page: 2, immersive: immersive)
             XCTAssertEqual(page.items.count, 1)
             XCTAssertEqual(page.items.first?.previewUrl, "https://media.rule34.xxx/clip.jpg")
+            XCTAssertEqual(page.items.first?.contentRating, "s")
         }
         for request in NativeProviderProtocol.log.snapshot() {
             let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []

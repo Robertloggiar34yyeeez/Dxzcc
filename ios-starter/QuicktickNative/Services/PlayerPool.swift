@@ -93,6 +93,33 @@ final class PlayerPool: ObservableObject {
         didSet { players.values.forEach { $0.volume = feedVolumeScale } }
     }
     var onPlaybackStart: (() -> Void)?
+
+    // Keep diagnostics useful without exposing signed media URLs or tokens.
+    static func httpFailureStatus(_ item: AVPlayerItem?) -> Int? {
+        item?.errorLog()?.events.reversed().first(where: {
+            (400...599).contains($0.errorStatusCode)
+        })?.errorStatusCode
+    }
+    static func shouldRefreshRemoteFailure(_ status: Int?) -> Bool {
+        guard let status else { return true }
+        return ![401, 403, 429, 451].contains(status)
+    }
+    static func remoteFailureMessage(status: Int?, provider: Provider?) -> String {
+        let name = provider?.displayName ?? "The provider"
+        switch status {
+        case 404?, 410?:
+            return "\(name) media is unavailable (HTTP \(status!)). Check the original post to see whether it is still available."
+        case 401?, 403?, 451?:
+            return "\(name) denied media access (HTTP \(status!)). Check your access on the original website."
+        case 429?:
+            return "\(name) is limiting playback requests. Try again later."
+        case let code?:
+            return "\(name) media playback failed (HTTP \(code)). Try again or check the original post."
+        case nil:
+            return "The video stream could not load. Retry or check the original post."
+        }
+    }
+
     func isPreparing(_ key: String) -> Bool { warming.contains(key) }
     func preparedURL(for key: String) -> URL? {
         guard let player = players[key], player.status != .failed,

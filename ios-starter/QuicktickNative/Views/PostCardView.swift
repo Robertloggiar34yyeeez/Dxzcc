@@ -156,8 +156,9 @@ struct PostCardView: View {
             .onReceive((player?.currentItem?.publisher(for: \.status).eraseToAnyPublisher()) ?? Empty<AVPlayerItem.Status, Never>(completeImmediately: false).eraseToAnyPublisher()) { status in
                 if status == .failed {
                     playing = false
+                    let httpStatus = PlayerPool.httpFailureStatus(player?.currentItem)
                     store.players.release(post.stableID)
-                    if !offline,
+                    if !offline, PlayerPool.shouldRefreshRemoteFailure(httpStatus),
                        mediaStreamRetry < (post.providerKey == .hanime ? 2 : 1),
                        store.inlinePlaybackID == post.stableID {
                         // A short-lived signed playlist may expire between
@@ -167,7 +168,9 @@ struct PostCardView: View {
                         player = nil; ready = false
                         playbackError = nil
                     } else {
-                        playbackError = player?.currentItem?.error?.localizedDescription ?? "Video unavailable. Tap Play to retry."
+                        playbackError = offline
+                            ? (player?.currentItem?.error?.localizedDescription ?? "Offline video unavailable.")
+                            : PlayerPool.remoteFailureMessage(status: httpStatus, provider: post.providerKey)
                     }
                 }
             }

@@ -435,10 +435,17 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Choose your source"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.secureTextFields["first-run-rule34-key"].exists)
         next.tap()
-        XCTAssertTrue(app.staticTexts["Which characters do you like?"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["simple-pick-mario"].exists)
-        app.buttons["simple-pick-mario"].tap()
+        XCTAssertTrue(app.staticTexts["Choose your characters"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.otherElements["simple-example-post"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Import character artwork"].exists)
+        let featured = app.buttons["simple-featured-select"]
+        XCTAssertTrue(featured.waitForExistence(timeout: 5))
+        if !featured.isHittable { app.swipeUp() }
+        featured.tap()
+        XCTAssertTrue(app.staticTexts["1 selected"].waitForExistence(timeout: 5))
+        let mario = app.buttons["simple-pick-mario"]
+        if !mario.isHittable { app.swipeUp() }
+        XCTAssertTrue(mario.waitForExistence(timeout: 5))
         next.tap()
         XCTAssertTrue(app.staticTexts["You're ready"].waitForExistence(timeout: 5))
         next.tap()

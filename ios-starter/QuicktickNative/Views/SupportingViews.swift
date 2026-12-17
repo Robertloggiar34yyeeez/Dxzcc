@@ -1,5 +1,6 @@
 import SwiftUI
 import SafariServices
+import UIKit
 
 struct CommentsView: View {
     @EnvironmentObject private var store: AppStore
@@ -537,8 +538,7 @@ enum TasteTagSuggestions {
 /// A one-time native welcome flow. Credential secrets go to Keychain through
 /// AppStore; only the non-secret completion flag goes to UserDefaults.
 
-// Curated identities, not fabricated live-trending statistics. Image-backed
-// cards use real matching provider previews, fetched in small bounded batches.
+// Stable identities; previews must match the exact character and be non-explicit.
 struct StarterTastePick: Identifiable, Sendable {
     let id: String
     let title: String
@@ -564,8 +564,48 @@ struct StarterTastePick: Identifiable, Sendable {
         .init(id: "knuckles", title: "Knuckles", context: "Sonic", query: "knuckles_the_echidna", tags: ["knuckles_the_echidna", "sonic_the_hedgehog"], symbol: "hare"),
         .init(id: "shadow", title: "Shadow", context: "Sonic", query: "shadow_the_hedgehog", tags: ["shadow_the_hedgehog", "sonic_the_hedgehog"], symbol: "moon.stars"),
         .init(id: "kratos", title: "Kratos", context: "God of War", query: "kratos", tags: ["kratos", "god_of_war"], symbol: "shield", suggestedAttributes: ["muscular_male", "beard", "armor"]),
-        .init(id: "bowser", title: "Bowser", context: "Super Mario", query: "bowser", tags: ["bowser", "super_mario_bros"], symbol: "flame")
+        .init(id: "bowser", title: "Bowser", context: "Super Mario", query: "bowser", tags: ["bowser", "super_mario_bros"], symbol: "flame"),
+        .init(id: "mercy", title: "Mercy", context: "Overwatch", query: "mercy_(overwatch)", tags: ["mercy_(overwatch)", "overwatch"], symbol: "cross.case"),
+        .init(id: "chunli", title: "Chun-Li", context: "Street Fighter", query: "chun-li", tags: ["chun-li", "street_fighter"], symbol: "bolt"),
+        .init(id: "jill", title: "Jill Valentine", context: "Resident Evil", query: "jill_valentine", tags: ["jill_valentine", "resident_evil"], symbol: "shield"),
+        .init(id: "ahri", title: "Ahri", context: "League of Legends", query: "ahri", tags: ["ahri", "league_of_legends"], symbol: "sparkles"),
+        .init(id: "twob", title: "2B", context: "NieR", query: "2b_(nier_automata)", tags: ["2b_(nier_automata)", "nier_automata"], symbol: "moon.stars"),
+        .init(id: "shepard", title: "Commander Shepard", context: "Mass Effect", query: "commander_shepard", tags: ["commander_shepard", "mass_effect"], symbol: "star.circle"),
+        .init(id: "yor", title: "Yor Forger", context: "Spy × Family", query: "yor_forger", tags: ["yor_forger", "spy_x_family"], symbol: "star"),
+        .init(id: "robin", title: "Nico Robin", context: "One Piece", query: "nico_robin", tags: ["nico_robin", "one_piece"], symbol: "book"),
+        .init(id: "motoko", title: "Motoko Kusanagi", context: "Ghost in the Shell", query: "kusanagi_motoko", tags: ["kusanagi_motoko", "ghost_in_the_shell"], symbol: "bolt"),
+        .init(id: "faye", title: "Faye Valentine", context: "Cowboy Bebop", query: "faye_valentine", tags: ["faye_valentine", "cowboy_bebop"], symbol: "star"),
+        .init(id: "riza", title: "Riza Hawkeye", context: "Fullmetal Alchemist", query: "riza_hawkeye", tags: ["riza_hawkeye", "fullmetal_alchemist"], symbol: "shield"),
+        .init(id: "jaina", title: "Jaina Proudmoore", context: "Warcraft", query: "jaina_proudmoore", tags: ["jaina_proudmoore", "warcraft"], symbol: "snowflake"),
+        .init(id: "leia", title: "Leia Organa", context: "Star Wars", query: "leia_organa", tags: ["leia_organa", "star_wars"], symbol: "star.circle"),
+        .init(id: "storm", title: "Storm", context: "X-Men", query: "storm_(marvel)", tags: ["storm_(marvel)", "x-men"], symbol: "cloud.bolt"),
+        .init(id: "widowmaker", title: "Widowmaker", context: "Overwatch", query: "widowmaker", tags: ["widowmaker", "overwatch"], symbol: "scope"),
+        .init(id: "cammy", title: "Cammy", context: "Street Fighter", query: "cammy_white", tags: ["cammy_white", "street_fighter"], symbol: "bolt"),
+        .init(id: "ada", title: "Ada Wong", context: "Resident Evil", query: "ada_wong", tags: ["ada_wong", "resident_evil"], symbol: "shield"),
+        .init(id: "missfortune", title: "Miss Fortune", context: "League of Legends", query: "miss_fortune", tags: ["miss_fortune", "league_of_legends"], symbol: "star"),
+        .init(id: "a2", title: "A2", context: "NieR", query: "a2_(nier_automata)", tags: ["a2_(nier_automata)", "nier_automata"], symbol: "moon.stars"),
+        .init(id: "liara", title: "Liara T'Soni", context: "Mass Effect", query: "liara_t'soni", tags: ["liara_t'soni", "mass_effect"], symbol: "sparkles"),
+        .init(id: "loid", title: "Loid Forger", context: "Spy × Family", query: "loid_forger", tags: ["loid_forger", "spy_x_family"], symbol: "person"),
+        .init(id: "hancock", title: "Boa Hancock", context: "One Piece", query: "boa_hancock", tags: ["boa_hancock", "one_piece"], symbol: "crown"),
+        .init(id: "yoruichi", title: "Yoruichi Shihōin", context: "Bleach", query: "shihouin_yoruichi", tags: ["shihouin_yoruichi", "bleach"], symbol: "bolt"),
+        .init(id: "nina", title: "Nina Williams", context: "Tekken", query: "nina_williams", tags: ["nina_williams", "tekken"], symbol: "bolt")
     ]
+    // Never use a different character, an unrated item or a video as a card.
+    func preferredPreview(in posts: [Post]) -> Post? {
+        posts.filter { post in
+            guard post.providerKey == .rule34,
+                  let rating = post.contentRating?.lowercased(),
+                  ["g", "general", "s", "safe"].contains(rating),
+                  ["image", "gif"].contains(post.type.lowercased()),
+                  post.tags.contains(where: { $0.lowercased() == query.lowercased() })
+            else { return false }
+            return !post.previewImageURLs.isEmpty ||
+                (post.type.lowercased() == "gif" && URL(string: post.mediaUrl)?.scheme == "https")
+        }.sorted { a, b in
+            a.score == b.score ? a.stableID < b.stableID : a.score > b.score
+        }.first
+    }
+
     // Suggestions are *options*, never personality assumptions derived from a
     // character's name. Only manually selected pairs influence rankings.
     static let dynamics: [(label: String, tag: String)] = [
@@ -590,6 +630,180 @@ struct StarterTastePick: Identifiable, Sendable {
     ]
 }
 
+
+// General-audience reference artwork is independent of adult-provider credentials
+// and is never used as a recommendation signal. Keep explicit source identity.
+struct StarterReferenceArtwork: Sendable {
+    let imageURL: URL
+    let sourceURL: URL
+    let credit: String
+}
+
+enum StarterReferenceCatalog {
+    private static let articleTitles: [String: String] = [
+        "mario": "Mario",
+        "sonic": "Sonic the Hedgehog (character)",
+        "link": "Link (The Legend of Zelda)",
+        "tifa": "Tifa Lockhart",
+        "aerith": "Aerith Gainsborough",
+        "rouge": "Rouge the Bat",
+        "samus": "Samus Aran",
+        "bayonetta": "Bayonetta (character)",
+        "lara": "Lara Croft",
+        "peach": "Princess Peach",
+        "knuckles": "Knuckles the Echidna",
+        "shadow": "Shadow the Hedgehog",
+        "kratos": "Kratos (God of War)",
+        "bowser": "Bowser",
+        "mercy": "Mercy (Overwatch)",
+        "chunli": "Chun-Li",
+        "jill": "Jill Valentine",
+        "ahri": "Ahri",
+        "twob": "2B (Nier: Automata)",
+        "shepard": "Commander Shepard",
+        "yor": "Yor Forger",
+        "robin": "Nico Robin",
+        "motoko": "Motoko Kusanagi",
+        "faye": "Faye Valentine",
+        "riza": "Riza Hawkeye",
+        "jaina": "Jaina Proudmoore",
+        "leia": "Princess Leia",
+        "storm": "Storm (Marvel Comics)",
+        "widowmaker": "Widowmaker (Overwatch)",
+        "cammy": "Cammy",
+        "ada": "Ada Wong",
+        "missfortune": "Miss Fortune (League of Legends)",
+        "a2": "A2 (Nier: Automata)",
+        "liara": "Liara T'Soni",
+        "loid": "Loid Forger",
+        "hancock": "Boa Hancock",
+        "yoruichi": "Yoruichi Shihōin",
+        "nina": "Nina Williams"
+    ]
+
+    static func publisherArtwork(for id: String) -> StarterReferenceArtwork? {
+        let image: String, page: String, credit: String
+        switch id {
+        case "tifa":
+            image = "https://fyre.cdn.sewest.net/ffvii-hub/656a7b5c98774a5fd6a03324/tifa-headshot-xaaqZRyR2.png"
+            page = "https://www.square-enix.com/ffvii/en-us/games/rebirth/characters/tifa-lockhart/"
+            credit = "Square Enix"
+        case "aerith":
+            image = "https://fyre.cdn.sewest.net/ffvii-hub/656a7be9aed7bb35a2d07c8e/aerith-headshot-tu-jbMW8p.png"
+            page = "https://www.square-enix.com/ffvii/en-us/games/rebirth/characters/aerith-gainsborough/"
+            credit = "Square Enix"
+        case "mario":
+            image = "https://www.smashbros.com/assets_v2/img/fighter/mario/main.png"
+            page = "https://www.smashbros.com/en_US/fighter/01.html"
+            credit = "Nintendo"
+        case "link":
+            image = "https://www.smashbros.com/assets_v2/img/fighter/link/main.png"
+            page = "https://www.smashbros.com/en_US/fighter/03.html"
+            credit = "Nintendo"
+        case "samus":
+            image = "https://www.smashbros.com/assets_v2/img/fighter/samus/main.png"
+            page = "https://www.smashbros.com/en_US/fighter/04.html"
+            credit = "Nintendo"
+        case "peach":
+            image = "https://www.smashbros.com/assets_v2/img/fighter/peach/main.png"
+            page = "https://www.smashbros.com/en_US/fighter/13.html"
+            credit = "Nintendo"
+        case "bowser":
+            image = "https://www.smashbros.com/assets_v2/img/fighter/bowser/main.png"
+            page = "https://www.smashbros.com/en_US/fighter/14.html"
+            credit = "Nintendo"
+        case "sonic":
+            image = "https://www.smashbros.com/assets_v2/img/fighter/sonic/main.png"
+            page = "https://www.smashbros.com/en_US/fighter/38.html"
+            credit = "Nintendo"
+        case "bayonetta":
+            image = "https://www.smashbros.com/assets_v2/img/fighter/bayonetta/main.png"
+            page = "https://www.smashbros.com/en_US/fighter/63.html"
+            credit = "Nintendo"
+        case "ahri":
+            image = "https://ddragon.leagueoflegends.com/cdn/img/champion/loading/Ahri_0.jpg"
+            page = "https://www.leagueoflegends.com/en-us/champions/ahri/"
+            credit = "Riot Games"
+        case "missfortune":
+            image = "https://ddragon.leagueoflegends.com/cdn/img/champion/loading/MissFortune_0.jpg"
+            page = "https://www.leagueoflegends.com/en-us/champions/missfortune/"
+            credit = "Riot Games"
+        default:
+            return nil
+        }
+        guard let imageURL = URL(string: image), let sourceURL = URL(string: page) else { return nil }
+        return StarterReferenceArtwork(imageURL: imageURL, sourceURL: sourceURL, credit: credit)
+    }
+
+    static func articleURL(for id: String) -> URL? {
+        guard let title = articleTitles[id] else { return nil }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "en.wikipedia.org"
+        components.path = "/wiki/" + title.replacingOccurrences(of: " ", with: "_")
+        return components.url
+    }
+
+    static func lookupURL(for id: String) -> URL? {
+        guard let title = articleTitles[id] else { return nil }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "en.wikipedia.org"
+        components.path = "/w/api.php"
+        components.queryItems = [
+            .init(name: "action", value: "query"),
+            .init(name: "format", value: "json"),
+            .init(name: "formatversion", value: "2"),
+            .init(name: "prop", value: "pageimages|pageprops"),
+            .init(name: "piprop", value: "thumbnail|name"),
+            .init(name: "pithumbsize", value: "640"),
+            .init(name: "pilicense", value: "free"),
+            .init(name: "titles", value: title)
+        ]
+        return components.url
+    }
+
+    // Reject redirects, franchise pages, disambiguation, non-image URLs,
+    // obvious cosplay/merchandise photographs and unidentified pages.
+    static func decode(_ data: Data, for id: String) -> StarterReferenceArtwork? {
+        guard let title = articleTitles[id], let source = articleURL(for: id),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let query = root["query"] as? [String: Any],
+              let pages = query["pages"] as? [[String: Any]],
+              pages.count == 1, let page = pages.first,
+              page["title"] as? String == title,
+              page["missing"] == nil, page["redirect"] == nil,
+              (page["pageprops"] as? [String: Any])?["disambiguation"] == nil,
+              let name = page["pageimage"] as? String,
+              !["cosplay", "cosplayer", "costume", "statue", "figurine", "amiibo", "logo", "icon"].contains(where: { name.lowercased().contains($0) }),
+              let thumbnail = page["thumbnail"] as? [String: Any],
+              let raw = thumbnail["source"] as? String, let url = URL(string: raw),
+              url.scheme == "https", url.host == "upload.wikimedia.org",
+              url.user == nil, url.password == nil, url.port == nil,
+              ["png", "jpg", "jpeg", "webp"].contains(url.pathExtension.lowercased()) else { return nil }
+        return StarterReferenceArtwork(imageURL: url, sourceURL: source, credit: "Wikimedia")
+    }
+
+    static func lookup(for id: String) async -> StarterReferenceArtwork? {
+        guard let url = lookupURL(for: id) else { return nil }
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        request.setValue("QuickTick/1.4 (character reference preview)", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let (data, response) = try? await session.data(for: request),
+              !Task.isCancelled, data.count <= 256 * 1024,
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              http.url?.host == "en.wikipedia.org" else { return nil }
+        return decode(data, for: id)
+    }
+}
+
 struct FirstRunSetupView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -608,12 +822,12 @@ struct FirstRunSetupView: View {
     @State private var selectedPicks: Set<String> = []
     @State private var selectedAttributes: Set<String> = []
     @State private var characterPairings: [String: Set<String>] = [:]
-    @State private var cardExamples: [String: Post] = [:]
     @State private var focusedPick: String?
-    @State private var examplePost: Post?
-    @State private var examplePickID: String?
-    @State private var exampleLoading = false
-    @State private var exampleError: String?
+    @State private var cardExamples: [String: Post] = [:]
+    @State private var checkedPreviewIDs = Set<String>()
+    @State private var previewRetry = 0
+    @State private var galleryFranchise: String?
+    @State private var galleryLimit = 12
     private enum SetupMode: String, CaseIterable, Hashable, Sendable { case simple = "Simple", advanced = "Advanced" }
     private var suggestions: [StarterTastePick] {
         isRule34 ? StarterTastePick.characters : StarterTastePick.keywords
@@ -622,6 +836,35 @@ struct FirstRunSetupView: View {
         suggestions.first(where: { $0.id == focusedPick })
     }
 
+    private var franchiseNames: [String] {
+        Array(Set(suggestions.map(\.context))).sorted()
+    }
+    private var orderedGallery: [StarterTastePick] {
+        guard isRule34 else { return suggestions }
+        if let galleryFranchise { return suggestions.filter { $0.context == galleryFranchise } }
+        // Round-robin worlds so the first screen is not dominated by one franchise.
+        var order: [String] = []
+        for pick in suggestions where !order.contains(pick.context) { order.append(pick.context) }
+        let groups = Dictionary(grouping: suggestions, by: \.context)
+        let rounds = groups.values.map(\.count).max() ?? 0
+        var result: [StarterTastePick] = []
+        for index in 0..<rounds {
+            for name in order {
+                if let group = groups[name], index < group.count { result.append(group[index]) }
+            }
+        }
+        return result
+    }
+    private var galleryPicks: [StarterTastePick] {
+        Array(orderedGallery.prefix(galleryLimit))
+    }
+    private var previewLoadPicks: [StarterTastePick] {
+        var result = galleryPicks
+        if let focused = previewPick, !result.contains(where: { $0.id == focused.id }) {
+            result.insert(focused, at: 0)
+        }
+        return result
+    }
     private var isRule34: Bool { provider == .rule34 }
     private let steps = 4
     private let spring = Animation.spring(response: 0.38, dampingFraction: 0.84)
@@ -802,67 +1045,98 @@ struct FirstRunSetupView: View {
 
     private var simpleInterests: some View {
         VStack(alignment: .leading, spacing: 17) {
-            Text(isRule34 ? "Which characters do you like?" : "Which topics interest you?")
-                .font(.system(.largeTitle, design: .rounded, weight: .bold))
+            Text(isRule34 ? "Choose your characters" : "Which topics interest you?")
+                .font(.system(.largeTitle, design: .rounded, weight: .heavy))
             Text(isRule34
-                ? "Pick from different worlds. Previews come from matching source posts. Then choose the traits you want with each character."
+                ? "Explore different worlds. Pick characters you recognize. Artwork loads automatically."
                 : "Choose starter keywords for this source, or add your own words below.")
                 .foregroundStyle(.secondary)
             if let focused = previewPick {
                 simpleExample(focused)
-                    .task(id: "\(provider.rawValue):\(focused.id)") {
-                        await loadExample(for: focused)
-                    }
                 if isRule34, selectedPicks.contains(focused.id) {
-                    characterPairingSection(for: focused)
+                    DisclosureGroup("Character preferences") {
+                        characterPairingSection(for: focused)
+                    }
+                    .tint(AppTheme.accent)
+                }
+            } else if isRule34 {
+                if let featured = galleryPicks.first {
+                    simpleExample(featured)
                 }
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 10)], spacing: 10) {
-                ForEach(suggestions) { pick in
+            HStack {
+                Text(isRule34 ? "Character gallery" : "Explore topics")
+                    .font(.headline)
+                Spacer()
+                Text("\(selectedPicks.count) selected")
+                    .font(.caption.monospacedDigit().weight(.medium))
+                    .foregroundStyle(AppTheme.accent)
+            }
+            if isRule34 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        franchiseFilter("All worlds", value: nil)
+                        ForEach(franchiseNames, id: \.self) { name in
+                            franchiseFilter(name, value: name)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("simple-franchise-filters")
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 12)], spacing: 12) {
+                ForEach(galleryPicks) { pick in
                     Button {
                         if selectedPicks.contains(pick.id) { selectedPicks.remove(pick.id) }
                         else { selectedPicks.insert(pick.id) }
                         focusedPick = pick.id
                     } label: {
-                        VStack(alignment: .leading, spacing: 10) {
-                            ZStack(alignment: .topTrailing) {
-                                RoundedRectangle(cornerRadius: 13).fill(AppTheme.gradient).opacity(0.38)
-                                if let post = cardExamples[pick.id] {
-                                    PosterView(url: post.thumbUrl.isEmpty ? post.cardPreviewURL : post.thumbUrl)
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 104)
-                                        .clipped()
-                                } else {
-                                    Image(systemName: pick.symbol)
-                                        .font(.system(size: 32, weight: .light))
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 104)
-                                }
-                                Image(systemName: selectedPicks.contains(pick.id) ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 21))
-                                    .foregroundStyle(selectedPicks.contains(pick.id) ? AppTheme.accent : .white)
-                                    .padding(8)
-                                    .background(.black.opacity(0.35), in: Circle())
-                                    .padding(6)
+                        ZStack(alignment: .bottomLeading) {
+                            StarterCinematicArtwork(pick: pick, post: cardExamples[pick.id], animate: false, retry: previewRetry)
+                            LinearGradient(colors: [.clear, .black.opacity(0.35), .black.opacity(0.96)],
+                                           startPoint: .center, endPoint: .bottom)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(pick.context.uppercased())
+                                    .font(.system(size: 9, weight: .semibold)).tracking(1)
+                                    .foregroundStyle(.white.opacity(0.75))
+                                    .lineLimit(1)
+                                Text(pick.title).font(.system(.headline, design: .rounded, weight: .bold))
+                                    .foregroundStyle(.white).lineLimit(2)
                             }
-                            .frame(height: 104)
-                            .clipShape(RoundedRectangle(cornerRadius: 13))
-                            Text(pick.title).font(.headline).lineLimit(2)
-                            Text(pick.context).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            .padding(12)
                         }
-                        .padding(9)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .frame(minHeight: 161, alignment: .top)
-                        .background(AppTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 18))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: isRule34 ? 232 : 160)
+                        .clipShape(RoundedRectangle(cornerRadius: 18))
+                        .overlay(alignment: .topTrailing) {
+                            Image(systemName: selectedPicks.contains(pick.id) ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 23, weight: .semibold))
+                                .foregroundStyle(selectedPicks.contains(pick.id) ? AppTheme.accent : .white)
+                                .padding(8)
+                                .background(.black.opacity(0.55), in: Circle())
+                                .padding(8)
+                        }
                         .overlay(RoundedRectangle(cornerRadius: 18)
-                            .stroke(selectedPicks.contains(pick.id) ? AppTheme.accent : AppTheme.border, lineWidth: 1.5))
+                            .stroke(selectedPicks.contains(pick.id) ? AppTheme.accent : AppTheme.border,
+                                    lineWidth: selectedPicks.contains(pick.id) ? 2 : 1))
                     }
                     .buttonStyle(QuicktickPressStyle())
+                    .accessibilityLabel(pick.title + ", " + pick.context)
+                    .accessibilityAddTraits(selectedPicks.contains(pick.id) ? .isSelected : [])
                     .accessibilityIdentifier("simple-pick-\(pick.id)")
                 }
             }
-            .task(id: "\(provider.rawValue):\(setupMode.rawValue)") {
-                await loadCardExamples()
+            .task(id: provider.rawValue + ":" + previewLoadPicks.map(\.id).joined(separator: ",") + ":\(previewRetry)") {
+                await loadCardExamples(previewLoadPicks)
+            }
+            if isRule34 && galleryPicks.count < orderedGallery.count {
+                Button {
+                    galleryLimit += 12
+                } label: {
+                    Label("Show more characters", systemImage: "chevron.down")
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("simple-show-more-characters")
             }
             if isRule34 {
                 if !selectedPicks.isEmpty {
@@ -910,6 +1184,50 @@ struct FirstRunSetupView: View {
                   text: $interests)
             input("Not into", subtitle: "Always exclude these tags or keywords from Recommended.",
                   placeholder: "Things to avoid", text: $avoid)
+        }
+    }
+
+    private func franchiseFilter(_ title: String, value: String?) -> some View {
+        Button {
+            galleryFranchise = value
+            galleryLimit = 12
+            focusedPick = nil
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .foregroundStyle(galleryFranchise == value ? Color.white : Color.secondary)
+                .background(galleryFranchise == value ? AppTheme.accent : AppTheme.elevatedSurface, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(galleryFranchise == value ? .isSelected : [])
+    }
+
+    private func loadCardExamples(_ picks: [StarterTastePick]) async {
+        guard isRule34, store.rememberedProviderAccess || (!rule34User.isEmpty && !rule34Key.isEmpty) else { return }
+        let api = store.api
+        let pending = picks.filter { !checkedPreviewIDs.contains($0.id) }
+        for start in stride(from: 0, to: pending.count, by: 3) {
+            guard !Task.isCancelled else { return }
+            let batch = pending[start..<min(start + 3, pending.count)]
+            await withTaskGroup(of: (String, Post?, Bool).self) { group in
+                for pick in batch {
+                    group.addTask {
+                        guard !Task.isCancelled else { return (pick.id, nil, false) }
+                        do {
+                            let page = try await api.posts(provider: .rule34,
+                                query: ParsedQuery(included: [pick.query, "rating:safe"], excluded: []),
+                                page: 1, sort: "popular")
+                            return (pick.id, pick.preferredPreview(in: page.items), true)
+                        } catch { return (pick.id, nil, false) }
+                    }
+                }
+                for await (id, preview, completed) in group {
+                    guard !Task.isCancelled else { group.cancelAll(); return }
+                    if completed { checkedPreviewIDs.insert(id) }
+                    if let preview { cardExamples[id] = preview }
+                }
+            }
         }
     }
 
@@ -969,128 +1287,60 @@ struct FirstRunSetupView: View {
     }
 
     private func simpleExample(_ pick: StarterTastePick) -> some View {
-        let preview = cardExamples[pick.id] ?? (examplePickID == pick.id ? examplePost : nil)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("Example post", systemImage: "rectangle.stack")
-                    .font(.headline)
-                Spacer()
-                if exampleLoading { ProgressView().tint(AppTheme.accent) }
-            }
+        VStack(alignment: .leading, spacing: 12) {
             ZStack(alignment: .bottomLeading) {
-                RoundedRectangle(cornerRadius: 17).fill(AppTheme.gradient).opacity(0.30)
-                if let preview,
-                   let url = URL(string: preview.thumbUrl.isEmpty
-                        ? preview.cardPreviewURL : preview.thumbUrl) {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image.resizable().scaledToFill()
-                        case .failure:
-                            Image(systemName: pick.symbol).resizable().scaledToFit()
-                                .padding(55).foregroundStyle(.white.opacity(0.65))
-                        default:
-                            Image(systemName: pick.symbol).resizable().scaledToFit()
-                                .padding(55).foregroundStyle(.white.opacity(0.65))
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 190)
-                    .clipped()
-                } else {
-                    Image(systemName: pick.symbol)
-                        .font(.system(size: 66, weight: .ultraLight))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                LinearGradient(colors: [.clear, .black.opacity(0.8)],
+                StarterCinematicArtwork(pick: pick, post: cardExamples[pick.id], animate: !reduceMotion, retry: previewRetry)
+                LinearGradient(colors: [.clear, .black.opacity(0.25), .black.opacity(0.95)],
                                startPoint: .center, endPoint: .bottom)
-                Text(pick.title).font(.headline).padding(14)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("CHARACTER SPOTLIGHT")
+                        .font(.caption2.weight(.bold)).tracking(2)
+                        .foregroundStyle(.white.opacity(0.7))
+                    Text(pick.title).font(.system(.largeTitle, design: .rounded, weight: .heavy))
+                        .foregroundStyle(.white)
+                    Text(pick.context).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.8))
+                }.padding(20)
             }
-            .frame(height: 190)
-            .clipShape(RoundedRectangle(cornerRadius: 17))
-            if let exampleError {
-                Text(exampleError).font(.caption).foregroundStyle(.secondary)
+            .frame(height: 285)
+            .clipShape(RoundedRectangle(cornerRadius: 22))
+            HStack {
+                Button {
+                    if selectedPicks.contains(pick.id) { selectedPicks.remove(pick.id) }
+                    else { selectedPicks.insert(pick.id) }
+                    focusedPick = pick.id
+                } label: {
+                    Label(selectedPicks.contains(pick.id) ? "Selected" : "Select character",
+                          systemImage: selectedPicks.contains(pick.id) ? "checkmark" : "plus")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(AppTheme.accent)
+                .accessibilityIdentifier("simple-featured-select")
             }
-            Text("Important tags").font(.subheadline.weight(.semibold))
-            let observed = (preview?.tags ?? []).filter {
-                !["solo", "video", "highres", "2d_art", "3d_art"].contains($0)
+            if isRule34 {
+                HStack {
+                    if let source = StarterReferenceCatalog.publisherArtwork(for: pick.id)?.sourceURL
+                        ?? StarterReferenceCatalog.articleURL(for: pick.id) {
+                        Link("Character reference", destination: source)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Retry previews", systemImage: "arrow.clockwise") {
+                        checkedPreviewIDs = Set(cardExamples.keys)
+                        previewRetry += 1
+                    }.font(.caption).buttonStyle(.borderless)
+                    .accessibilityIdentifier("simple-preview-retry")
+                }
             }
-            let highlighted = Array(NSOrderedSet(array: pick.tags + Array(observed.prefix(6))).compactMap { $0 as? String })
-            Text(highlighted.prefix(8).map { "#"+$0 }.joined(separator: "  "))
+            Text(pick.tags.map { "#" + $0 }.joined(separator: "  "))
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Selecting this example teaches QuickTick its identity and franchise or keyword. Extra image attributes are learned from your actual likes, not assumed from this preview.")
-                .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(14)
-        .background(AppTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 20))
+        .padding(10)
+        .background(AppTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 24))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("simple-example-post")
-    }
-
-    /// An image is evidence of the exact selected identity, not a generic
-    /// character illustration. Keep at most three live API requests at once
-    /// and cancel when onboarding leaves this page.
-    private func loadCardExamples() async {
-        guard isRule34 else { return }
-        let source = provider
-        let api = store.api
-        let choices = suggestions
-        for start in stride(from: 0, to: choices.count, by: 3) {
-            guard !Task.isCancelled else { return }
-            let end = min(start + 3, choices.count)
-            let batch = choices[start..<end].filter { cardExamples[$0.id] == nil }
-            await withTaskGroup(of: (String, Post?).self) { group in
-                for pick in batch {
-                    group.addTask {
-                        guard !Task.isCancelled else { return (pick.id, nil) }
-                        let page = try? await api.posts(provider: source,
-                            query: ParsedQuery(included: [pick.query], excluded: []),
-                            page: 1, sort: "popular")
-                        let match = page?.items.first { post in
-                            (!post.thumbUrl.isEmpty || !post.cardPreviewURL.isEmpty)
-                                && post.tags.map(RecommendationTagRules.canonical)
-                                    .contains(RecommendationTagRules.canonical(pick.query))
-                        }
-                        return (pick.id, match)
-                    }
-                }
-                for await (id, preview) in group {
-                    guard !Task.isCancelled else { return }
-                    if let preview { cardExamples[id] = preview }
-                }
-            }
-        }
-    }
-
-    private func loadExample(for pick: StarterTastePick) async {
-        examplePost = nil
-        examplePickID = pick.id
-        exampleError = nil
-        if let cached = cardExamples[pick.id] {
-            examplePost = cached
-            exampleLoading = false
-            return
-        }
-        exampleLoading = true
-        defer { exampleLoading = false }
-        do {
-            let result = try await store.api.posts(provider: provider,
-                query: ParsedQuery(included: [pick.query], excluded: []),
-                page: 1, sort: "popular")
-            guard !Task.isCancelled, focusedPick == pick.id else { return }
-            examplePost = result.items.first(where: {
-                (!$0.thumbUrl.isEmpty || !$0.cardPreviewURL.isEmpty)
-                    && $0.tags.map(RecommendationTagRules.canonical)
-                        .contains(RecommendationTagRules.canonical(pick.query))
-            })
-            if examplePost == nil { exampleError = "No live example available. The suggested tags can still be selected." }
-        } catch {
-            guard !Task.isCancelled, focusedPick == pick.id else { return }
-            exampleError = isRule34 && (rule34User.isEmpty || rule34Key.isEmpty)
-                ? "Add Rule34 credentials to see real post previews."
-                : "Preview unavailable. Your choices will still be saved."
-        }
     }
 
     private var interestsPage: some View {
@@ -1816,3 +2066,136 @@ struct BirthdayCelebrationView: View {
         .accessibilityIdentifier("birthday-celebration")
     }
 }
+
+
+/// Safe deterministic artwork fallback. Artwork never comes from live feed posts.
+private struct StarterCinematicArtwork: View {
+    let pick: StarterTastePick
+    let post: Post?
+    let animate: Bool
+    let retry: Int
+    @State private var referenceImage: UIImage?
+    @State private var referenceCredit: String?
+    @State private var referenceID: String?
+    @State private var referenceLoading = true
+    @State private var still: UIImage?
+    @State private var renderedID: String?
+
+    private var gifURL: URL? {
+        guard animate, let post, post.type.lowercased() == "gif",
+              let url = URL(string: post.mediaUrl), url.scheme == "https",
+              url.pathExtension.lowercased() == "gif" else { return nil }
+        return url
+    }
+
+    private var accent: Color {
+        switch pick.context {
+        case "Super Mario": return Color(red: 0.83, green: 0.18, blue: 0.24)
+        case "Sonic": return Color(red: 0.18, green: 0.38, blue: 0.9)
+        case "Zelda": return Color(red: 0.19, green: 0.53, blue: 0.38)
+        case "Final Fantasy": return Color(red: 0.47, green: 0.35, blue: 0.77)
+        case "Metroid": return Color(red: 0.92, green: 0.43, blue: 0.18)
+        default: return AppTheme.accent
+        }
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+                Color.black
+                RadialGradient(colors: [accent.opacity(0.8), accent.opacity(0.15), .black],
+                               center: .top, startRadius: 0, endRadius: max(proxy.size.width, proxy.size.height))
+                if let still, let post, renderedID == post.stableID {
+                    Image(uiImage: still).resizable().scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                } else if let referenceImage, referenceID == pick.id {
+                    Image(uiImage: referenceImage).resizable().scaledToFit()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .overlay(alignment: .topLeading) {
+                            if let referenceCredit {
+                                Text("Reference · " + referenceCredit)
+                                    .font(.caption2.weight(.medium))
+                                    .padding(6).background(.black.opacity(0.7), in: Capsule())
+                                    .foregroundStyle(.white).padding(8)
+                            }
+                        }
+                } else {
+                    VStack(spacing: 10) {
+                        if referenceLoading && StarterTastePick.characters.contains(where: { $0.id == pick.id }) {
+                            ProgressView().tint(.white)
+                            Text("Loading artwork…")
+                                .font(.caption2).foregroundStyle(.white.opacity(0.75))
+                        } else {
+                            Image(systemName: pick.symbol)
+                                .font(.system(size: min(60, proxy.size.width * 0.30), weight: .ultraLight))
+                                .foregroundStyle(.white.opacity(0.85))
+                            if StarterTastePick.characters.contains(where: { $0.id == pick.id }) {
+                                Text("Preview unavailable")
+                                    .font(.caption2).foregroundStyle(.white.opacity(0.75))
+                            }
+                        }
+                    }
+                    .offset(y: -15)
+                }
+                if let gifURL {
+                    AnimatedGIFSurface(url: gifURL, pixels: 480, frameLimit: 36)
+                        .id(gifURL)
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .clipped()
+        }
+        .task(id: pick.id + ":" + String(retry)) {
+            if referenceID == pick.id, referenceImage != nil { referenceLoading = false; return }
+            referenceImage = nil
+            referenceCredit = nil
+            referenceID = nil
+            guard StarterTastePick.characters.contains(where: { $0.id == pick.id }) else {
+                referenceLoading = false; return
+            }
+            referenceLoading = true
+            defer { if !Task.isCancelled { referenceLoading = false } }
+            // Start immediately, even when the provider task is not yet visible
+            // in the lazy grid or the user skipped its API credentials.
+            if let publisher = StarterReferenceCatalog.publisherArtwork(for: pick.id),
+               await loadReference(publisher) { return }
+            guard !Task.isCancelled else { return }
+            if let article = await StarterReferenceCatalog.lookup(for: pick.id) {
+                _ = await loadReference(article)
+            }
+        }
+        .task(id: (post?.stableID ?? "") + ":" + String(retry)) {
+            still = nil
+            renderedID = nil
+            guard let post else { return }
+            var candidates = post.previewImageURLs
+            if post.type.lowercased() == "gif", URL(string: post.mediaUrl)?.pathExtension.lowercased() == "gif",
+               !candidates.contains(post.mediaUrl) {
+                candidates.append(post.mediaUrl)
+            }
+            for raw in candidates {
+                guard !Task.isCancelled else { return }
+                guard URL(string: raw)?.scheme == "https" else { continue }
+                if let decoded = try? await MediaImagePipeline.shared.image(raw: raw, pixels: animate ? 768 : 512),
+                   !Task.isCancelled {
+                    still = UIImage(cgImage: decoded.image)
+                    renderedID = post.stableID
+                    return
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func loadReference(_ artwork: StarterReferenceArtwork) async -> Bool {
+        guard !Task.isCancelled,
+              let decoded = try? await MediaImagePipeline.shared.image(raw: artwork.imageURL.absoluteString, pixels: 768),
+              !Task.isCancelled else { return false }
+        referenceImage = UIImage(cgImage: decoded.image)
+        referenceCredit = artwork.credit
+        referenceID = pick.id
+        return true
+    }
+}
+
