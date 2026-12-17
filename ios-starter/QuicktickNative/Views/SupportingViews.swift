@@ -630,6 +630,180 @@ struct StarterTastePick: Identifiable, Sendable {
     ]
 }
 
+
+// General-audience reference artwork is independent of adult-provider credentials
+// and is never used as a recommendation signal. Keep explicit source identity.
+struct StarterReferenceArtwork: Sendable {
+    let imageURL: URL
+    let sourceURL: URL
+    let credit: String
+}
+
+enum StarterReferenceCatalog {
+    private static let articleTitles: [String: String] = [
+        "mario": "Mario",
+        "sonic": "Sonic the Hedgehog (character)",
+        "link": "Link (The Legend of Zelda)",
+        "tifa": "Tifa Lockhart",
+        "aerith": "Aerith Gainsborough",
+        "rouge": "Rouge the Bat",
+        "samus": "Samus Aran",
+        "bayonetta": "Bayonetta (character)",
+        "lara": "Lara Croft",
+        "peach": "Princess Peach",
+        "knuckles": "Knuckles the Echidna",
+        "shadow": "Shadow the Hedgehog",
+        "kratos": "Kratos (God of War)",
+        "bowser": "Bowser",
+        "mercy": "Mercy (Overwatch)",
+        "chunli": "Chun-Li",
+        "jill": "Jill Valentine",
+        "ahri": "Ahri",
+        "twob": "2B (Nier: Automata)",
+        "shepard": "Commander Shepard",
+        "yor": "Yor Forger",
+        "robin": "Nico Robin",
+        "motoko": "Motoko Kusanagi",
+        "faye": "Faye Valentine",
+        "riza": "Riza Hawkeye",
+        "jaina": "Jaina Proudmoore",
+        "leia": "Princess Leia",
+        "storm": "Storm (Marvel Comics)",
+        "widowmaker": "Widowmaker (Overwatch)",
+        "cammy": "Cammy",
+        "ada": "Ada Wong",
+        "missfortune": "Miss Fortune (League of Legends)",
+        "a2": "A2 (Nier: Automata)",
+        "liara": "Liara T'Soni",
+        "loid": "Loid Forger",
+        "hancock": "Boa Hancock",
+        "yoruichi": "Yoruichi Shihōin",
+        "nina": "Nina Williams"
+    ]
+
+    static func publisherArtwork(for id: String) -> StarterReferenceArtwork? {
+        let image: String, page: String, credit: String
+        switch id {
+        case "tifa":
+            image = "https://fyre.cdn.sewest.net/ffvii-hub/656a7b5c98774a5fd6a03324/tifa-headshot-xaaqZRyR2.png"
+            page = "https://www.square-enix.com/ffvii/en-us/games/rebirth/characters/tifa-lockhart/"
+            credit = "Square Enix"
+        case "aerith":
+            image = "https://fyre.cdn.sewest.net/ffvii-hub/656a7be9aed7bb35a2d07c8e/aerith-headshot-tu-jbMW8p.png"
+            page = "https://www.square-enix.com/ffvii/en-us/games/rebirth/characters/aerith-gainsborough/"
+            credit = "Square Enix"
+        case "mario":
+            image = "https://www.smashbros.com/assets_v2/img/fighter/mario/main.png"
+            page = "https://www.smashbros.com/en_US/fighter/01.html"
+            credit = "Nintendo"
+        case "link":
+            image = "https://www.smashbros.com/assets_v2/img/fighter/link/main.png"
+            page = "https://www.smashbros.com/en_US/fighter/03.html"
+            credit = "Nintendo"
+        case "samus":
+            image = "https://www.smashbros.com/assets_v2/img/fighter/samus/main.png"
+            page = "https://www.smashbros.com/en_US/fighter/04.html"
+            credit = "Nintendo"
+        case "peach":
+            image = "https://www.smashbros.com/assets_v2/img/fighter/peach/main.png"
+            page = "https://www.smashbros.com/en_US/fighter/13.html"
+            credit = "Nintendo"
+        case "bowser":
+            image = "https://www.smashbros.com/assets_v2/img/fighter/bowser/main.png"
+            page = "https://www.smashbros.com/en_US/fighter/14.html"
+            credit = "Nintendo"
+        case "sonic":
+            image = "https://www.smashbros.com/assets_v2/img/fighter/sonic/main.png"
+            page = "https://www.smashbros.com/en_US/fighter/38.html"
+            credit = "Nintendo"
+        case "bayonetta":
+            image = "https://www.smashbros.com/assets_v2/img/fighter/bayonetta/main.png"
+            page = "https://www.smashbros.com/en_US/fighter/63.html"
+            credit = "Nintendo"
+        case "ahri":
+            image = "https://ddragon.leagueoflegends.com/cdn/img/champion/loading/Ahri_0.jpg"
+            page = "https://www.leagueoflegends.com/en-us/champions/ahri/"
+            credit = "Riot Games"
+        case "missfortune":
+            image = "https://ddragon.leagueoflegends.com/cdn/img/champion/loading/MissFortune_0.jpg"
+            page = "https://www.leagueoflegends.com/en-us/champions/missfortune/"
+            credit = "Riot Games"
+        default:
+            return nil
+        }
+        guard let imageURL = URL(string: image), let sourceURL = URL(string: page) else { return nil }
+        return StarterReferenceArtwork(imageURL: imageURL, sourceURL: sourceURL, credit: credit)
+    }
+
+    static func articleURL(for id: String) -> URL? {
+        guard let title = articleTitles[id] else { return nil }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "en.wikipedia.org"
+        components.path = "/wiki/" + title.replacingOccurrences(of: " ", with: "_")
+        return components.url
+    }
+
+    static func lookupURL(for id: String) -> URL? {
+        guard let title = articleTitles[id] else { return nil }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "en.wikipedia.org"
+        components.path = "/w/api.php"
+        components.queryItems = [
+            .init(name: "action", value: "query"),
+            .init(name: "format", value: "json"),
+            .init(name: "formatversion", value: "2"),
+            .init(name: "prop", value: "pageimages|pageprops"),
+            .init(name: "piprop", value: "thumbnail|name"),
+            .init(name: "pithumbsize", value: "640"),
+            .init(name: "pilicense", value: "free"),
+            .init(name: "titles", value: title)
+        ]
+        return components.url
+    }
+
+    // Reject redirects, franchise pages, disambiguation, non-image URLs,
+    // obvious cosplay/merchandise photographs and unidentified pages.
+    static func decode(_ data: Data, for id: String) -> StarterReferenceArtwork? {
+        guard let title = articleTitles[id], let source = articleURL(for: id),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let query = root["query"] as? [String: Any],
+              let pages = query["pages"] as? [[String: Any]],
+              pages.count == 1, let page = pages.first,
+              page["title"] as? String == title,
+              page["missing"] == nil, page["redirect"] == nil,
+              (page["pageprops"] as? [String: Any])?["disambiguation"] == nil,
+              let name = page["pageimage"] as? String,
+              !["cosplay", "cosplayer", "costume", "statue", "figurine", "amiibo", "logo", "icon"].contains(where: { name.lowercased().contains($0) }),
+              let thumbnail = page["thumbnail"] as? [String: Any],
+              let raw = thumbnail["source"] as? String, let url = URL(string: raw),
+              url.scheme == "https", url.host == "upload.wikimedia.org",
+              url.user == nil, url.password == nil, url.port == nil,
+              ["png", "jpg", "jpeg", "webp"].contains(url.pathExtension.lowercased()) else { return nil }
+        return StarterReferenceArtwork(imageURL: url, sourceURL: source, credit: "Wikimedia")
+    }
+
+    static func lookup(for id: String) async -> StarterReferenceArtwork? {
+        guard let url = lookupURL(for: id) else { return nil }
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        request.setValue("QuickTick/1.4 (character reference preview)", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let (data, response) = try? await session.data(for: request),
+              !Task.isCancelled, data.count <= 256 * 1024,
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              http.url?.host == "en.wikipedia.org" else { return nil }
+        return decode(data, for: id)
+    }
+}
+
 struct FirstRunSetupView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -651,6 +825,7 @@ struct FirstRunSetupView: View {
     @State private var focusedPick: String?
     @State private var cardExamples: [String: Post] = [:]
     @State private var checkedPreviewIDs = Set<String>()
+    @State private var previewRetry = 0
     @State private var galleryFranchise: String?
     @State private var galleryLimit = 12
     private enum SetupMode: String, CaseIterable, Hashable, Sendable { case simple = "Simple", advanced = "Advanced" }
@@ -873,7 +1048,7 @@ struct FirstRunSetupView: View {
             Text(isRule34 ? "Choose your characters" : "Which topics interest you?")
                 .font(.system(.largeTitle, design: .rounded, weight: .heavy))
             Text(isRule34
-                ? "Explore different worlds. Select characters you recognize. Non-explicit, identity-matched previews load automatically when available."
+                ? "Explore different worlds. Pick characters you recognize. Artwork loads automatically."
                 : "Choose starter keywords for this source, or add your own words below.")
                 .foregroundStyle(.secondary)
             if let focused = previewPick {
@@ -916,7 +1091,7 @@ struct FirstRunSetupView: View {
                         focusedPick = pick.id
                     } label: {
                         ZStack(alignment: .bottomLeading) {
-                            StarterCinematicArtwork(pick: pick, post: cardExamples[pick.id], animate: false)
+                            StarterCinematicArtwork(pick: pick, post: cardExamples[pick.id], animate: false, retry: previewRetry)
                             LinearGradient(colors: [.clear, .black.opacity(0.35), .black.opacity(0.96)],
                                            startPoint: .center, endPoint: .bottom)
                             VStack(alignment: .leading, spacing: 3) {
@@ -950,7 +1125,7 @@ struct FirstRunSetupView: View {
                     .accessibilityIdentifier("simple-pick-\(pick.id)")
                 }
             }
-            .task(id: provider.rawValue + ":" + previewLoadPicks.map(\.id).joined(separator: ",")) {
+            .task(id: provider.rawValue + ":" + previewLoadPicks.map(\.id).joined(separator: ",") + ":\(previewRetry)") {
                 await loadCardExamples(previewLoadPicks)
             }
             if isRule34 && galleryPicks.count < orderedGallery.count {
@@ -1114,7 +1289,7 @@ struct FirstRunSetupView: View {
     private func simpleExample(_ pick: StarterTastePick) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             ZStack(alignment: .bottomLeading) {
-                StarterCinematicArtwork(pick: pick, post: cardExamples[pick.id], animate: !reduceMotion)
+                StarterCinematicArtwork(pick: pick, post: cardExamples[pick.id], animate: !reduceMotion, retry: previewRetry)
                 LinearGradient(colors: [.clear, .black.opacity(0.25), .black.opacity(0.95)],
                                startPoint: .center, endPoint: .bottom)
                 VStack(alignment: .leading, spacing: 5) {
@@ -1143,9 +1318,20 @@ struct FirstRunSetupView: View {
                 .tint(AppTheme.accent)
                 .accessibilityIdentifier("simple-featured-select")
             }
-            if isRule34 && cardExamples[pick.id] == nil {
-                Text("Preview loads automatically when a matching non-explicit image is available. You can select this character without a preview.")
-                    .font(.caption).foregroundStyle(.secondary)
+            if isRule34 {
+                HStack {
+                    if let source = StarterReferenceCatalog.publisherArtwork(for: pick.id)?.sourceURL
+                        ?? StarterReferenceCatalog.articleURL(for: pick.id) {
+                        Link("Character reference", destination: source)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Retry previews", systemImage: "arrow.clockwise") {
+                        checkedPreviewIDs = Set(cardExamples.keys)
+                        previewRetry += 1
+                    }.font(.caption).buttonStyle(.borderless)
+                    .accessibilityIdentifier("simple-preview-retry")
+                }
             }
             Text(pick.tags.map { "#" + $0 }.joined(separator: "  "))
                 .font(.caption).foregroundStyle(.secondary)
@@ -1887,6 +2073,11 @@ private struct StarterCinematicArtwork: View {
     let pick: StarterTastePick
     let post: Post?
     let animate: Bool
+    let retry: Int
+    @State private var referenceImage: UIImage?
+    @State private var referenceCredit: String?
+    @State private var referenceID: String?
+    @State private var referenceLoading = true
     @State private var still: UIImage?
     @State private var renderedID: String?
 
@@ -1917,15 +2108,31 @@ private struct StarterCinematicArtwork: View {
                 if let still, let post, renderedID == post.stableID {
                     Image(uiImage: still).resizable().scaledToFill()
                         .frame(width: proxy.size.width, height: proxy.size.height)
+                } else if let referenceImage, referenceID == pick.id {
+                    Image(uiImage: referenceImage).resizable().scaledToFit()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .overlay(alignment: .topLeading) {
+                            if let referenceCredit {
+                                Text("Reference · " + referenceCredit)
+                                    .font(.caption2.weight(.medium))
+                                    .padding(6).background(.black.opacity(0.7), in: Capsule())
+                                    .foregroundStyle(.white).padding(8)
+                            }
+                        }
                 } else {
                     VStack(spacing: 10) {
-                        Image(systemName: pick.symbol)
-                            .font(.system(size: min(76, proxy.size.width * 0.36), weight: .ultraLight))
-                            .foregroundStyle(.white.opacity(0.85))
-                        if StarterTastePick.characters.contains(where: { $0.id == pick.id }) {
-                            Text("CHARACTER PREVIEW")
-                                .font(.system(size: 9, weight: .semibold)).tracking(1)
-                                .foregroundStyle(.white.opacity(0.65))
+                        if referenceLoading && StarterTastePick.characters.contains(where: { $0.id == pick.id }) {
+                            ProgressView().tint(.white)
+                            Text("Loading artwork…")
+                                .font(.caption2).foregroundStyle(.white.opacity(0.75))
+                        } else {
+                            Image(systemName: pick.symbol)
+                                .font(.system(size: min(60, proxy.size.width * 0.30), weight: .ultraLight))
+                                .foregroundStyle(.white.opacity(0.85))
+                            if StarterTastePick.characters.contains(where: { $0.id == pick.id }) {
+                                Text("Preview unavailable")
+                                    .font(.caption2).foregroundStyle(.white.opacity(0.75))
+                            }
                         }
                     }
                     .offset(y: -15)
@@ -1939,7 +2146,26 @@ private struct StarterCinematicArtwork: View {
             .frame(width: proxy.size.width, height: proxy.size.height)
             .clipped()
         }
-        .task(id: post?.stableID) {
+        .task(id: pick.id + ":" + String(retry)) {
+            if referenceID == pick.id, referenceImage != nil { referenceLoading = false; return }
+            referenceImage = nil
+            referenceCredit = nil
+            referenceID = nil
+            guard StarterTastePick.characters.contains(where: { $0.id == pick.id }) else {
+                referenceLoading = false; return
+            }
+            referenceLoading = true
+            defer { if !Task.isCancelled { referenceLoading = false } }
+            // Start immediately, even when the provider task is not yet visible
+            // in the lazy grid or the user skipped its API credentials.
+            if let publisher = StarterReferenceCatalog.publisherArtwork(for: pick.id),
+               await loadReference(publisher) { return }
+            guard !Task.isCancelled else { return }
+            if let article = await StarterReferenceCatalog.lookup(for: pick.id) {
+                _ = await loadReference(article)
+            }
+        }
+        .task(id: (post?.stableID ?? "") + ":" + String(retry)) {
             still = nil
             renderedID = nil
             guard let post else { return }
@@ -1960,6 +2186,16 @@ private struct StarterCinematicArtwork: View {
             }
         }
         .accessibilityHidden(true)
+    }
+
+    private func loadReference(_ artwork: StarterReferenceArtwork) async -> Bool {
+        guard !Task.isCancelled,
+              let decoded = try? await MediaImagePipeline.shared.image(raw: artwork.imageURL.absoluteString, pixels: 768),
+              !Task.isCancelled else { return false }
+        referenceImage = UIImage(cgImage: decoded.image)
+        referenceCredit = artwork.credit
+        referenceID = pick.id
+        return true
     }
 }
 

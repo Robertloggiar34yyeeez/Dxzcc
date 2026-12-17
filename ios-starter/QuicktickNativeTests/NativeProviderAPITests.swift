@@ -1859,6 +1859,27 @@ final class NativeProviderAPITests: XCTestCase {
         XCTAssertEqual(media.mediaUrl, "https://vid-cdn.phncdn.com/signed/abc123?expires=123&token=xyz")
         XCTAssertEqual(media.type, "hls")
     }
+    func testOnboardingReferenceArtworkDoesNotRequireProviderCredentials() throws {
+        let tifa = try XCTUnwrap(StarterReferenceCatalog.publisherArtwork(for: "tifa"))
+        XCTAssertEqual(tifa.imageURL.host, "fyre.cdn.sewest.net")
+        XCTAssertTrue(tifa.imageURL.path.contains("tifa-headshot"))
+        XCTAssertEqual(tifa.credit, "Square Enix")
+        let aerith = try XCTUnwrap(StarterReferenceCatalog.publisherArtwork(for: "aerith"))
+        XCTAssertNotEqual(tifa.imageURL, aerith.imageURL)
+        let lookup = try XCTUnwrap(StarterReferenceCatalog.lookupURL(for: "mario"))
+        let params = URLComponents(url: lookup, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertEqual(params.first(where: { $0.name == "titles" })?.value, "Mario")
+        XCTAssertEqual(params.first(where: { $0.name == "pilicense" })?.value, "free")
+        XCTAssertFalse(params.contains { $0.name == "api_key" })
+        let correct = Data(#"{"query":{"pages":[{"title":"Mario","pageimage":"Mario-art.png","thumbnail":{"source":"https://upload.wikimedia.org/example.png"}}]}}"#.utf8)
+        XCTAssertNotNil(StarterReferenceCatalog.decode(correct, for: "mario"))
+        XCTAssertNil(StarterReferenceCatalog.decode(correct, for: "tifa"))
+        let wrongHost = Data(#"{"query":{"pages":[{"title":"Mario","pageimage":"Mario-art.png","thumbnail":{"source":"https://example.invalid/art.png"}}]}}"#.utf8)
+        XCTAssertNil(StarterReferenceCatalog.decode(wrongHost, for: "mario"))
+        let costume = Data(#"{"query":{"pages":[{"title":"Mario","pageimage":"Mario-cosplay.png","thumbnail":{"source":"https://upload.wikimedia.org/example.png"}}]}}"#.utf8)
+        XCTAssertNil(StarterReferenceCatalog.decode(costume, for: "mario"))
+    }
+
     func testOnboardingPreviewRequiresExactIdentityAndNonExplicitRating() throws {
         let pick = try XCTUnwrap(StarterTastePick.characters.first(where: { $0.id == "mario" }))
         func fixture(_ id: String, score: Double, tags: [String], rating: String?, type: String = "image") -> Post {
