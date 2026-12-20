@@ -15,6 +15,7 @@ struct ProviderLogoView: View {
         case .hhaven: "play.tv"
         case .coomer: "waveform"
         case .kemono: "photo.stack"
+        case .pawchive: "pawprint.fill"
         case .nhentai: "book"
         }
     }
@@ -30,6 +31,7 @@ struct ProviderLogoView: View {
         case .hhaven: .indigo
         case .coomer: .cyan
         case .kemono: .purple
+        case .pawchive: .mint
         case .nhentai: .red
         }
     }
@@ -45,3 +47,4 @@ struct ProviderLogoView: View {
         .accessibilityHidden(true)
     }
 }
+

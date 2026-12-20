@@ -34,7 +34,7 @@ enum FurryTagAliases {
         if tags.contains(where: { tag in explicit.contains(tag) || variants.contains(where: { tag.hasPrefix($0) }) }) { return true }
         // Species and biology words are insufficient evidence on their own
         // for photos or mixed-content providers.
-        let illustrated = post.providerKey.map { [Provider.rule34, .kemono, .nhentai, .hhaven].contains($0) } ?? false
+        let illustrated = post.providerKey.map { [Provider.rule34, .kemono, .pawchive, .nhentai, .hhaven].contains($0) } ?? false
         let domain = VisualDomain.classify(post)
         return (illustrated || domain == .anime || domain == .threeD) && domain != .realLife
             && !tags.isDisjoint(with: artSpecies)
@@ -179,3 +179,4 @@ struct FeedExclusions: Sendable {
         }
     }
 }
+

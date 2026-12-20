@@ -54,9 +54,12 @@ struct ArchiveCreator: Codable, Sendable {
         switch provider {
         case .coomer: components.host = "img.coomer.st"
         case .kemono: components.host = "img.kemono.cr"
+        case .pawchive: components.host = "pawchive.pw"
         default: return nil
         }
-        components.path = "/icons/\(route.service)/\(route.id)"
+        components.path = provider == .pawchive
+            ? "/banners/\(route.service)/\(route.id)"
+            : "/icons/\(route.service)/\(route.id)"
         return components.url
     }
 
@@ -282,7 +285,7 @@ actor QuicktickAPIClient {
         switch provider {
         case .rule34: return try await NativeProviderAPI.rule34(session: session, credentials: credentials, query: query, page: page, sort: sort, immersive: immersive)
         case .nhentai: return try await cachedNHentaiPosts(query: query, page: page, sort: sort, immersive: immersive)
-        case .coomer, .kemono:
+        case .coomer, .kemono, .pawchive:
             return try await cachedArchivePosts(provider: provider, query: query, page: page, immersive: immersive)
         case .eporner: return try await NativeProviderAPI.eporner(session: session, query: query, page: page, sort: sort, immersive: immersive)
         case .spankbang: return try await cachedSpankBangPosts(query: query, page: page, immersive: immersive)
@@ -662,7 +665,7 @@ actor QuicktickAPIClient {
     }
 
     func archiveVideoSuggestions(provider: Provider, query: String, knownPosts: [Post] = []) -> [TagSuggestion] {
-        guard provider == .kemono || provider == .coomer else { return [] }
+        guard provider.isArchive else { return [] }
         let query = QueryParser.parse(query)
         guard !query.included.contains(where: { $0.lowercased().hasPrefix("artist:") ||
                                                 $0.lowercased().hasPrefix("creator:") }) else { return [] }
@@ -729,7 +732,7 @@ actor QuicktickAPIClient {
     }
 
     func prefetchArchiveCreators(for provider: Provider) async {
-        guard provider == .kemono || provider == .coomer else { return }
+        guard provider.isArchive else { return }
         _ = try? await creators(for: provider)
     }
 
@@ -775,7 +778,7 @@ actor QuicktickAPIClient {
     }
 
     func suggestions(provider: Provider, query: String) async throws -> [TagSuggestion] {
-        if provider == .coomer || provider == .kemono {
+        if provider.isArchive {
             let wantsPopular = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             guard wantsPopular || ArchiveCreator.predictionTerms(query).joined().count >= 2 else { return [] }
             let entries = try await creators(for: provider)
@@ -809,3 +812,4 @@ actor QuicktickAPIClient {
         return try await request(path: "/api/sync", method: "POST", jsonBody: body)
     }
 }
+

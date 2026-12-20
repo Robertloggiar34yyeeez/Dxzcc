@@ -204,7 +204,7 @@ enum ArtistAttribution {
                 artists.insert(term)
             }
         }
-        if let provider = post.providerKey, [.kemono, .nhentai, .coomer].contains(provider),
+        if let provider = post.providerKey, [.kemono, .nhentai, .coomer, .pawchive].contains(provider),
            let name = post.creator?.trimmingCharacters(in: .whitespacesAndNewlines),
            !name.isEmpty, name.count <= 80 {
             artists.insert(TasteConcepts.canonical(name))
@@ -498,3 +498,4 @@ struct PhotoPreferenceRanker: Sendable {
                           baselineAccuracy: old / Double(pairs), heldOutPairs: pairs)
     }
 }
+

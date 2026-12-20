@@ -364,7 +364,7 @@ final class IntelligentRecommendationTests: XCTestCase {
             switch provider {
             case .hanime, .nhentai, .hhaven: expected = .anime
             case .pornhub, .eporner, .redgifs, .erome, .coomer, .spankbang: expected = .realLife
-            case .rule34, .kemono: expected = .uncertain
+            case .rule34, .kemono, .pawchive: expected = .uncertain
             }
             XCTAssertEqual(VisualDomain.classify(post("e", ["animated", "realistic"], provider: provider.rawValue)),
                            expected, provider.rawValue)
@@ -653,3 +653,4 @@ final class IntelligentRecommendationTests: XCTestCase {
         }
     }
 }
+

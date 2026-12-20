@@ -1,11 +1,21 @@
 import Foundation
 
 enum Provider: String, Codable, CaseIterable, Identifiable, Sendable {
-    case rule34, redgifs, pornhub, eporner, erome, spankbang, hhaven, coomer, kemono, nhentai
+    case rule34, redgifs, pornhub, eporner, erome, spankbang, hhaven, coomer, kemono, pawchive, nhentai
     // Historical Haven downloads stay readable, but Hanime replaces Haven in menus.
     case hanime
-    static var allCases: [Provider] { [.rule34, .redgifs, .pornhub, .eporner, .erome, .spankbang, .hanime, .coomer, .kemono, .nhentai] }
+    static var allCases: [Provider] { [.rule34, .redgifs, .pornhub, .eporner, .erome, .spankbang, .hanime, .coomer, .kemono, .pawchive, .nhentai] }
     var id: String { rawValue }
+
+    var archiveDomain: String? {
+        switch self {
+        case .coomer: "coomer.st"
+        case .kemono: "kemono.cr"
+        case .pawchive: "pawchive.pw"
+        default: nil
+        }
+    }
+    var isArchive: Bool { archiveDomain != nil }
 
     /// A catalog default, not a classification of any particular post.
     var defaultsToRealLife: Bool {
@@ -29,6 +39,7 @@ enum Provider: String, Codable, CaseIterable, Identifiable, Sendable {
         case "hhaven", "hentaihaven", "hentaihavenapp", "hentaihavenxxx": return .hhaven
         case "coomer", "coomerst": return .coomer
         case "kemono", "kemonocr": return .kemono
+        case "pawchive", "pawchivepw", "wwwpawchivepw": return .pawchive
         case "nhentai", "nhentainet": return .nhentai
         default: return nil
         }
@@ -42,7 +53,7 @@ enum Provider: String, Codable, CaseIterable, Identifiable, Sendable {
                                   ("erome.com", .erome), ("spankbang.com", .spankbang),
                                   ("hanime.tv", .hanime), ("hentaihaven.xxx", .hhaven),
                                   ("hentaihaven.app", .hhaven), ("coomer.st", .coomer),
-                                  ("kemono.cr", .kemono), ("nhentai.net", .nhentai)] {
+                                  ("kemono.cr", .kemono), ("pawchive.pw", .pawchive), ("nhentai.net", .nhentai)] {
             if host == domain || host.hasSuffix("." + domain) { return source }
         }
         return nil
@@ -59,6 +70,7 @@ enum Provider: String, Codable, CaseIterable, Identifiable, Sendable {
         case .hhaven: "HH"
         case .coomer: "CO"
         case .kemono: "KE"
+        case .pawchive: "PA"
         case .nhentai: "NH"
         }
     }
@@ -74,7 +86,9 @@ enum Provider: String, Codable, CaseIterable, Identifiable, Sendable {
         case .hhaven: "Hentai Haven"
         case .coomer: "Coomer"
         case .kemono: "Kemono"
+        case .pawchive: "Pawchive"
         case .nhentai: "NHentai"
         }
     }
 }
+

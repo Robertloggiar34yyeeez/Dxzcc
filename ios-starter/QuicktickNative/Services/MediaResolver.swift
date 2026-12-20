@@ -78,7 +78,7 @@ actor MediaResolver {
     // Retrying them must retain the validated original file URL.
     nonisolated static func canResolveFreshURL(_ provider: Provider?) -> Bool {
         guard let provider else { return false }
-        return provider != .coomer && provider != .kemono && provider != .nhentai
+        return !provider.isArchive && provider != .nhentai
     }
 
     private func finish(_ key: String, flightID: UUID, waiter: UUID, cancel: Bool) {
@@ -92,3 +92,4 @@ actor MediaResolver {
         }
     }
 }
+
