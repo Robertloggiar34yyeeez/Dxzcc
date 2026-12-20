@@ -1175,6 +1175,26 @@ private struct ImmersiveItemView: View {
 }
 
 
+// The scrubber's visual center sits near the bottom of its full-size touch
+// target. Use one fixed track inset for both thumb sizes and drag mapping.
+struct ImmersiveTimelineGeometry {
+    let width: CGFloat
+    let height: CGFloat
+
+    var inset: CGFloat { min(6, max(0, width / 2)) }
+    var trackWidth: CGFloat { max(0, width - 2 * inset) }
+    var centerY: CGFloat { max(0, height - 7) }
+
+    func x(for progress: Double) -> CGFloat {
+        inset + trackWidth * CGFloat(min(1, max(0, progress)))
+    }
+
+    func progress(at x: CGFloat) -> Double {
+        guard trackWidth > 0 else { return 0 }
+        return Double(min(1, max(0, (x - inset) / trackWidth)))
+    }
+}
+
 // Only the small timeline observes playback ticks; the full video page does not
 // rebuild ten times per second while the scroll view animates.
 private struct ImmersiveTimeline: View {
@@ -1186,21 +1206,32 @@ private struct ImmersiveTimeline: View {
     private let clock = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
     var body: some View {
         GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(scrubbing ? 0.3 : 0.18)).frame(height: scrubbing ? 6 : 2)
-                Capsule().fill(.white.opacity(scrubbing ? 1 : 0.8)).frame(width: max(0, geo.size.width * progress), height: scrubbing ? 6 : 2)
-                Circle().fill(.white).frame(width: scrubbing ? 12 : 5, height: scrubbing ? 12 : 5)
-                    .offset(x: max(0, min(geo.size.width - 6, geo.size.width * progress - 3)))
+            let layout = ImmersiveTimelineGeometry(width: geo.size.width, height: geo.size.height)
+            let filledWidth = layout.x(for: progress) - layout.inset
+            let thumbDiameter: CGFloat = scrubbing ? 12 : 5
+            let trackHeight: CGFloat = scrubbing ? 6 : 2
+            ZStack(alignment: .topLeading) {
+                Capsule().fill(.white.opacity(scrubbing ? 0.3 : 0.18))
+                    .frame(width: layout.trackWidth, height: trackHeight)
+                    .position(x: layout.inset + layout.trackWidth / 2, y: layout.centerY)
+                Capsule().fill(.white.opacity(scrubbing ? 1 : 0.8))
+                    .frame(width: filledWidth, height: trackHeight)
+                    .position(x: layout.inset + filledWidth / 2, y: layout.centerY)
+                Circle().fill(.white).frame(width: thumbDiameter, height: thumbDiameter)
+                    .position(x: layout.x(for: progress), y: layout.centerY)
                 if scrubbing {
                     Text("\(timeLabel(duration * progress)) / \(timeLabel(duration))")
                         .font(.caption.monospacedDigit()).padding(8).background(.ultraThinMaterial, in: Capsule())
-                        .frame(maxWidth: .infinity).offset(y: -30)
+                        .position(x: geo.size.width / 2, y: layout.centerY - 30)
+                        .allowsHitTesting(false)
                 }
-            }.frame(height: 44).contentShape(Rectangle())
+            }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0).onChanged { value in
                     guard duration > 0, player != nil else { return }
                     if !scrubbing { scrubbing = true; player?.pause() }
-                    progress = min(1, max(0, value.location.x / max(1, geo.size.width)))
+                    progress = layout.progress(at: value.location.x)
                 }.onEnded { _ in
                     guard scrubbing else { return }
                     player?.seek(to: CMTime(seconds: duration * progress, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
@@ -1215,7 +1246,7 @@ private struct ImmersiveTimeline: View {
                     progress = min(1, max(0, progress + delta))
                     player?.seek(to: CMTime(seconds: duration * progress, preferredTimescale: 600))
                 }
-        }.frame(height: 44).padding(.horizontal, 12)
+        }.frame(height: 44).padding(.horizontal, 10)
             .onReceive(clock) { _ in
                 guard !scrubbing, let player else { return }
                 let seconds = player.currentTime().seconds
