@@ -260,6 +260,38 @@ final class PersistenceTests: XCTestCase {
         }
     }
 
+    func testPawchiveDownloadRetryKeepsOriginalAttachment() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let retried = expectation(description: "Retry received the saved attachment")
+        let address = "https://pawchive.pw/data/ab/clip.mp4"
+        let manager = await MainActor.run {
+            DownloadManager(resolver: MediaResolver(api: QuicktickAPIClient()), directory: directory) {
+                post, refresh, _ in
+                XCTAssertEqual(post.providerKey, .pawchive)
+                XCTAssertEqual(post.mediaUrl, address)
+                XCTAssertEqual(post.pageUrl, "https://pawchive.pw/patreon/user/42/post/100")
+                XCTAssertFalse(refresh)
+                retried.fulfill()
+                // Stop before any transfer; this test exercises the retry handoff.
+                throw URLError(.badURL)
+            }
+        }
+        await MainActor.run {
+            var record = DownloadRecord(key: "pawchive:patreon:42:100:0", provider: "Pawchive", postID: "100",
+                title: "Clip", tags: [], thumbnailRemoteURL: "", kind: .file, state: .failed,
+                progress: 0, createdAt: .now)
+            record.remoteURL = address
+            record.pageURL = "https://pawchive.pw/patreon/user/42/post/100"
+            record.mediaType = "video"
+            manager.retry(record)
+        }
+        await fulfillment(of: [retried], timeout: 2)
+        await MainActor.run {
+            if let pending = manager.records.first { manager.cancel(pending) }
+        }
+    }
+
     func testDownloadRetryStopsAfterOneAttemptAndNeverRetriesDenial() {
         XCTAssertTrue(HanimeTransferRetryPolicy.canRetry(reason: "Network connection lost", attempts: 0))
         XCTAssertFalse(HanimeTransferRetryPolicy.canRetry(reason: "Network connection lost", attempts: 1))
@@ -536,3 +568,4 @@ final class PersistenceTests: XCTestCase {
                        nextHome.appendingPathComponent("Library/com.apple.assets/clip.movpkg").path)
     }
 }
+
