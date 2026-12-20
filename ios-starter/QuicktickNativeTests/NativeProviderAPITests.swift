@@ -47,7 +47,34 @@ private final class NativeProviderProtocol: URLProtocol, @unchecked Sendable {
             payload = #"[{"id":"42","service":"fanbox","name":"Fixture Artist","favorited":42},{"id":"51","service":"patreon","name":"Other Creator","favorited":8}]"#
         }
         else if ["coomer.st", "kemono.cr", "pawchive.pw"].contains(host),
-                path == "/api/v1/posts" || path == "/api/v1/fanbox/user/42/posts" {
+                path == "/api/v1/fanbox/user/42/post/p100" {
+            let post: [String: Any] = ["id": "p100", "service": "fanbox", "user": "42",
+                "file": ["name": "portrait.jpg", "path": "/ab/cd.jpg"],
+                "attachments": [["name": "clip.mp4", "path": "/ab/ef.mp4"],
+                                ["name": "sound.mp3", "path": "/ab/sound.mp3"]]]
+            let value: [String: Any] = host == "pawchive.pw" ? post : ["post": post,
+                "attachments": [["path": "/ab/cd.jpg", "server": "https://n2.\(host)"],
+                                ["path": "/ab/ef.mp4", "server": "https://n2.\(host)"],
+                                ["path": "/ab/sound.mp3", "server": "https://n2.\(host)"]]]
+            payload = String(decoding: try! JSONSerialization.data(withJSONObject: value), as: UTF8.self)
+        }
+        else if ["coomer.st", "kemono.cr"].contains(host), path.hasPrefix("/api/v1/fanbox/user/legacy") {
+            if path.hasSuffix("/posts") {
+                client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: [:])!, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocolDidFinishLoading(self); return
+            }
+            payload = #"[{"id":"p1","service":"fanbox","user":"legacy","file":{"name":"image.jpg","path":"/ab/image.jpg"}}]"#
+        }
+        else if ["coomer.st", "kemono.cr", "pawchive.pw"].contains(host), path.hasPrefix("/api/v1/fanbox/user/restricted") {
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: [:])!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self); return
+        }
+        else if ["img.kemono.cr", "img.coomer.st", "img.pawchive.pw"].contains(host), path.hasSuffix("/unavailable.jpg") {
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: [:])!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self); return
+        }
+        else if ["coomer.st", "kemono.cr", "pawchive.pw"].contains(host),
+                path == "/api/v1/posts" || path == (host == "pawchive.pw" ? "/api/v1/fanbox/user/42" : "/api/v1/fanbox/user/42/posts") {
             let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             if ["kemono.cr", "pawchive.pw"].contains(host), parts.contains(where: { $0.name == "q" && $0.value == "private-403" }) {
                 client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: [:])!, cacheStoragePolicy: .notAllowed)
@@ -837,9 +864,9 @@ final class NativeProviderAPITests: XCTestCase {
             XCTAssertEqual(Set(page.items.map(\.type)), ["image", "video", "audio"])
             XCTAssertEqual(page.items[0].providerKey, provider)
             XCTAssertEqual(page.items[0].mediaUrl,
-                           "https://\(provider == .pawchive ? "pawchive.pw" : (provider == .kemono ? "kemono.cr" : "coomer.st"))/data/ab/cd.jpg")
+                           "https://\(provider == .pawchive ? "file.pawchive.pw" : (provider == .kemono ? "kemono.cr" : "coomer.st"))/data/ab/cd.jpg")
             XCTAssertEqual(page.items[0].cardPreviewURL,
-                           provider == .pawchive ? "https://pawchive.pw/data/ab/cd.jpg" : "https://img.\(provider == .kemono ? "kemono.cr" : "coomer.st")/thumbnail/data/ab/cd.jpg")
+                           "https://img.\(provider == .pawchive ? "pawchive.pw" : (provider == .kemono ? "kemono.cr" : "coomer.st"))/thumbnail/data/ab/cd.jpg")
             let request = try XCTUnwrap(NativeProviderProtocol.log.snapshot()
                 .first(where: { $0.url?.path == "/api/v1/posts" }))
             XCTAssertTrue(request.value(forHTTPHeaderField: "Accept")?.contains("application/json") == true)
@@ -874,7 +901,7 @@ final class NativeProviderAPITests: XCTestCase {
                 query: QueryParser.parse(try XCTUnwrap(matches.first?.value)), page: 2)
             XCTAssertEqual(results.items.count, 3)
             let route = try XCTUnwrap(NativeProviderProtocol.log.snapshot()
-                .last(where: { $0.url?.path == "/api/v1/fanbox/user/42/posts" }))
+                .last(where: { $0.url?.path == (provider == .pawchive ? "/api/v1/fanbox/user/42" : "/api/v1/fanbox/user/42/posts") }))
             let query = URLComponents(url: try XCTUnwrap(route.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
             XCTAssertEqual(query.first(where: { $0.name == "o" })?.value, "50")
             XCTAssertNil(query.first(where: { $0.name == "q" }))
@@ -891,7 +918,7 @@ final class NativeProviderAPITests: XCTestCase {
             XCTAssertEqual(popular.map(\.value), ["creator:fanbox:42", "creator:patreon:51"])
             XCTAssertEqual(popular.map(\.count), [42, 8])
             let artist = try XCTUnwrap(popular.first)
-            let imagePath = provider == .pawchive ? "/banners/fanbox/42" : "/icons/fanbox/42"
+            let imagePath = "/icons/fanbox/42"
             XCTAssertEqual(artist.avatarURL?.absoluteString, "https://\(imageHost)\(imagePath)")
 
             let predictions = try await api.suggestions(provider: provider, query: "fix art")
@@ -900,7 +927,7 @@ final class NativeProviderAPITests: XCTestCase {
                 query: ParsedQuery(included: [artist.value], excluded: []), page: 1)
             XCTAssertFalse(feed.items.isEmpty)
             XCTAssertEqual(NativeProviderProtocol.log.snapshot().map { $0.url?.path },
-                           ["/api/v1/creators", "/api/v1/fanbox/user/42/posts"])
+                           ["/api/v1/creators", provider == .pawchive ? "/api/v1/fanbox/user/42" : "/api/v1/fanbox/user/42/posts"])
         }
         let invalid = ArchiveCreator(name: "Invalid", service: "../", id: "42", favorites: 0)
         XCTAssertNil(invalid.avatarURL(for: .kemono))
@@ -919,7 +946,7 @@ final class NativeProviderAPITests: XCTestCase {
             XCTAssertTrue(filtered.items.isEmpty, "Keep explicit exclusions after resolving the artist")
             let requests = NativeProviderProtocol.log.snapshot()
             XCTAssertEqual(requests.map { $0.url?.path },
-                ["/api/v1/creators", "/api/v1/fanbox/user/42/posts", "/api/v1/fanbox/user/42/posts"])
+                ["/api/v1/creators"] + Array(repeating: provider == .pawchive ? "/api/v1/fanbox/user/42" : "/api/v1/fanbox/user/42/posts", count: 2))
             XCTAssertTrue(requests.allSatisfy {
                 $0.url?.host == host && $0.value(forHTTPHeaderField: "Cookie") == nil &&
                     $0.value(forHTTPHeaderField: "Authorization") == nil
@@ -947,7 +974,7 @@ final class NativeProviderAPITests: XCTestCase {
                 query: ParsedQuery(included: [chosen.value], excluded: ["cosplay"]), page: 1)
             XCTAssertEqual(feed.items.count, 0)
             XCTAssertEqual(NativeProviderProtocol.log.snapshot().map { $0.url?.path },
-                           ["/api/v1/creators", "/api/v1/fanbox/user/42/posts"])
+                           ["/api/v1/creators", provider == .pawchive ? "/api/v1/fanbox/user/42" : "/api/v1/fanbox/user/42/posts"])
         }
     }
 
@@ -1046,7 +1073,7 @@ final class NativeProviderAPITests: XCTestCase {
         XCTAssertEqual(Provider.identifyPage("https://pawchive.pw/patreon/user/42/post/100"), .pawchive)
         XCTAssertNil(Provider.identifyPage("https://pawchive.pw.example.invalid/post/100"))
         XCTAssertEqual(NativeProviderAPI.archiveMediaURL(path: "/data/ab/cd.jpg", provider: .pawchive, thumbnail: true)?.absoluteString,
-                       "https://pawchive.pw/data/ab/cd.jpg")
+                       "https://img.pawchive.pw/thumbnail/data/ab/cd.jpg")
         let cdn = "https://n1.pawchive.pw/data/ab/clip.mp4?download=1"
         XCTAssertEqual(NativeProviderAPI.archiveMediaURL(path: cdn, provider: .pawchive)?.absoluteString, cdn)
         for raw in ["https://kemono.cr/data/ab/cd.jpg", "https://pawchive.pw.example.invalid/data/a.jpg",
@@ -1060,13 +1087,112 @@ final class NativeProviderAPITests: XCTestCase {
         let post = try XCTUnwrap(NativeProviderAPI.archiveItems(row, provider: .pawchive).first)
         XCTAssertEqual(post.stableID, "pawchive:patreon:42:100:0")
         XCTAssertEqual(post.pageUrl, "https://pawchive.pw/patreon/user/42/post/100")
-        XCTAssertEqual(post.previewUrl, post.mediaUrl)
+        XCTAssertEqual(post.previewUrl, "https://img.pawchive.pw/thumbnail/data/ab/cd.jpg")
+        XCTAssertEqual(post.mediaUrl, "https://file.pawchive.pw/data/ab/cd.jpg")
         XCTAssertEqual(VisualDomain.classify(post), .anime)
         XCTAssertTrue(NativeProviderAPI.matchingCachedPosts([post], provider: .kemono,
             query: QueryParser.parse(""), immersive: false).isEmpty)
         var foreignPage = post
         foreignPage.pageUrl = "https://kemono.cr/patreon/user/42/post/100"
         XCTAssertNil(NativeProviderAPI.archivePostRoute(foreignPage))
+    }
+
+    func testArchiveDetailResolvesSelectedImageVideoAndAudioOnAdvertisedServer() async throws {
+        let (api, session) = client(); defer { session.invalidateAndCancel() }
+        for provider in [Provider.pawchive, .kemono, .coomer] {
+            let domain = provider == .pawchive ? "pawchive.pw" : (provider == .kemono ? "kemono.cr" : "coomer.st")
+            let fileHost = provider == .pawchive ? "file.pawchive.pw" : "n2." + domain
+            let posts = try await api.posts(provider: provider, query: QueryParser.parse("cosplay"), page: 1)
+            XCTAssertEqual(posts.items.map(\.type), ["image", "video", "audio"])
+            for (post, file) in zip(posts.items, ["cd.jpg", "ef.mp4", "sound.mp3"]) {
+                let media = try await NativeProviderAPI.archiveResolvedMedia(session: session, post: post)
+                XCTAssertEqual(media.mediaUrl, "https://\(fileHost)/data/ab/\(file)")
+                XCTAssertEqual(media.type, post.type)
+                let fromPlayer = try await api.resolveMedia(post, refreshArchive: true)
+                XCTAssertEqual(fromPlayer.mediaUrl, media.mediaUrl)
+            }
+            XCTAssertTrue(NativeProviderProtocol.log.snapshot().filter { $0.url?.host == domain }.allSatisfy {
+                $0.value(forHTTPHeaderField: "Cookie") == nil && $0.value(forHTTPHeaderField: "Authorization") == nil
+            })
+        }
+    }
+
+    func testArchiveCreator404SupportsLegacyRouteBut403NeverChangesRoutes() async throws {
+        let (_, session) = client(); defer { session.invalidateAndCancel() }
+        for provider in [Provider.kemono, .coomer] {
+            NativeProviderProtocol.log.reset()
+            let page = try await NativeProviderAPI.archivePosts(session: session, provider: provider,
+                query: QueryParser.parse("creator:fanbox:legacy"), page: 2, immersive: false)
+            XCTAssertEqual(page.items.count, 1)
+            XCTAssertEqual(NativeProviderProtocol.log.snapshot().compactMap { $0.url?.path },
+                ["/api/v1/fanbox/user/legacy/posts", "/api/v1/fanbox/user/legacy"])
+        }
+        for provider in [Provider.pawchive, .kemono, .coomer] {
+            NativeProviderProtocol.log.reset()
+            do {
+                _ = try await NativeProviderAPI.archivePosts(session: session, provider: provider,
+                    query: QueryParser.parse("creator:fanbox:restricted"), page: 1, immersive: false)
+                XCTFail("Access denial must remain an error")
+            } catch { XCTAssertTrue(error.localizedDescription.contains("403")) }
+            XCTAssertEqual(NativeProviderProtocol.log.snapshot().count, 1)
+        }
+    }
+
+    func testArchiveMediaPreservesCDNAndRejectsForeignServerMetadata() {
+        for (provider, domain) in [(Provider.kemono, "kemono.cr"), (.coomer, "coomer.st"), (.pawchive, "pawchive.pw")] {
+            let address = "https://n2.\(domain)/data/ab/clip.mp4?f=clip%20one.mp4"
+            XCTAssertEqual(NativeProviderAPI.archiveMediaURL(path: address, provider: provider)?.absoluteString, address)
+            XCTAssertEqual(NativeProviderAPI.archiveMediaURL(path: "/ab/clip.mp4", provider: provider,
+                server: "https://n2.\(domain)")?.absoluteString, "https://n2.\(domain)/data/ab/clip.mp4")
+            XCTAssertNil(NativeProviderAPI.archiveMediaURL(path: "/ab/clip.mp4", provider: provider, server: "https://example.invalid"))
+        }
+        XCTAssertEqual(NativeProviderAPI.archiveMediaURL(path: "https://pawchive.pw/data/ab/image.jpg?f=one.jpg", provider: .pawchive)?.absoluteString,
+                       "https://file.pawchive.pw/data/ab/image.jpg?f=one.jpg")
+        XCTAssertEqual(NativeProviderAPI.mediaURL("https://pawchive.pw/data/ab/old-favorite.jpg")?.absoluteString,
+                       "https://file.pawchive.pw/data/ab/old-favorite.jpg")
+    }
+
+    func testArchiveDetailNeverReplacesRemovedAttachmentWithAnotherFile() async throws {
+        let (_, session) = client(); defer { session.invalidateAndCancel() }
+        for provider in [Provider.pawchive, .kemono, .coomer] {
+            let domain = provider == .pawchive ? "pawchive.pw" : (provider == .kemono ? "kemono.cr" : "coomer.st")
+            let removed = Post(key: "\(provider.rawValue):fanbox:42:p100:1", id: "p100", provider: provider.rawValue,
+                mediaUrl: "https://\(domain)/data/ab/removed.mp4",
+                pageUrl: "https://\(domain)/fanbox/user/42/post/p100", type: "video")
+            do {
+                _ = try await NativeProviderAPI.archiveResolvedMedia(session: session, post: removed)
+                XCTFail("The remaining video is not the selected attachment")
+            } catch { XCTAssertTrue(error.localizedDescription.contains("no longer available")) }
+        }
+    }
+
+    func testLegacyArchiveDirectMediaWithoutPostRouteStillLoads() async throws {
+        let (api, session) = client(); defer { session.invalidateAndCancel() }
+        NativeProviderProtocol.log.reset()
+        let legacy = Post(key: "kemono:old", id: "old", provider: "Kemono",
+                          mediaUrl: "https://kemono.cr/data/ab/clip.mp4", type: "video")
+        let resolved = try await api.resolveMedia(legacy, refreshArchive: true)
+        XCTAssertEqual(resolved.mediaUrl, legacy.mediaUrl)
+        XCTAssertTrue(NativeProviderProtocol.log.snapshot().isEmpty)
+    }
+
+    func testArchiveImageFailureKeepsHTTPStatusAndCanBeRetried() async throws {
+        let (_, session) = client(); defer { session.invalidateAndCancel() }
+        let pipeline = MediaImagePipeline(session: session)
+        let url = URL(string: "https://img.pawchive.pw/thumbnail/data/unavailable.jpg")!
+        NativeProviderProtocol.log.reset()
+        for _ in 0..<2 {
+            do { _ = try await pipeline.data(url: url); XCTFail("Missing image must be an error") }
+            catch {
+                XCTAssertTrue(error.localizedDescription.contains("404"))
+                XCTAssertTrue(error.localizedDescription.contains("Pawchive"))
+            }
+        }
+        XCTAssertEqual(NativeProviderProtocol.log.snapshot().count, 1)
+        await pipeline.retryFailedImage(url: url)
+        do { _ = try await pipeline.data(url: url); XCTFail("Missing image must be an error") }
+        catch { XCTAssertTrue(error.localizedDescription.contains("404")) }
+        XCTAssertEqual(NativeProviderProtocol.log.snapshot().count, 2)
     }
 
     func testDownloadsRecoverCanonicalProviderFromAliasesKeysAndOriginalPages() {

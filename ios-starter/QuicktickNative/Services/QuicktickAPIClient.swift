@@ -57,9 +57,7 @@ struct ArchiveCreator: Codable, Sendable {
         case .pawchive: components.host = "pawchive.pw"
         default: return nil
         }
-        components.path = provider == .pawchive
-            ? "/banners/\(route.service)/\(route.id)"
-            : "/icons/\(route.service)/\(route.id)"
+        components.path = "/icons/\(route.service)/\(route.id)"
         return components.url
     }
 
@@ -741,7 +739,21 @@ actor QuicktickAPIClient {
         return url
     }
 
-    func resolveMedia(_ post: Post, hanimeVariant: Int = 0) async throws -> ResolvedMedia {
+    func resolveMedia(_ post: Post, hanimeVariant: Int = 0, refreshArchive: Bool = false) async throws -> ResolvedMedia {
+        if let provider = post.providerKey, provider.isArchive {
+            // Relative archive files may need the CDN server advertised only
+            // by post details. A user retry also refreshes this metadata.
+            let existing = URL(string: post.mediaUrl)
+            let needsDetails = refreshArchive || post.mediaUrl.isEmpty ||
+                (provider != .pawchive && existing?.host == provider.archiveDomain)
+            if needsDetails, NativeProviderAPI.archivePostRoute(post) != nil {
+                return try await NativeProviderAPI.archiveResolvedMedia(session: session, post: post)
+            }
+            guard let direct = NativeProviderAPI.archiveMediaURL(path: post.mediaUrl, provider: provider) else {
+                throw APIError.invalidResponse
+            }
+            return ResolvedMedia(mediaUrl: direct.absoluteString, type: post.type)
+        }
         if post.providerKey == .hanime, post.mediaUrl.isEmpty,
            let base = HanimeGeneratedAPI.configuredURL {
             return try await HanimeGeneratedAPI.resolve(session: session, base: base, post: post)

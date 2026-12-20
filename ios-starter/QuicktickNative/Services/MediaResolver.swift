@@ -53,7 +53,7 @@ actor MediaResolver {
                     return ResolvedMedia(mediaUrl: requestPost.mediaUrl, type: requestPost.type)
                 }
                 #endif
-                return try await client.resolveMedia(requestPost, hanimeVariant: hanimeVariant)
+                return try await client.resolveMedia(requestPost, hanimeVariant: hanimeVariant, refreshArchive: refresh)
             }
             flight = Flight(id: UUID(), task: task, waiters: [waiter])
             flights[key] = flight
@@ -74,8 +74,8 @@ actor MediaResolver {
         }
     }
 
-    // Direct-only archive/unknown attachments have no per-post resolver.
-    // Retrying them must retain the validated original file URL.
+    // Archive metadata refreshes need the original attachment path to select
+    // the same file. Unknown sources also retain their only available URL.
     nonisolated static func canResolveFreshURL(_ provider: Provider?) -> Bool {
         guard let provider else { return false }
         return !provider.isArchive && provider != .nhentai

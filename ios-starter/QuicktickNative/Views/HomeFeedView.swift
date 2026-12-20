@@ -98,6 +98,7 @@ private struct HomeFullImagePresentation: Identifiable {
     let id: String
     let url: String
     let previewURL: String
+    let sourcePost: Post
 }
 
 /// A single full-bleed artwork treatment for every provider's topic tiles.
@@ -186,7 +187,7 @@ struct HomeFeedView: View {
             SourceWebsiteView(url: NativeProviderAPI.origin(store.selectedProvider)).ignoresSafeArea()
         }
         .fullScreenCover(item: $presentedFullImage) { selection in
-            FullComicView(url: selection.url, previewURL: selection.previewURL)
+            FullComicView(url: selection.url, previewURL: selection.previewURL, sourcePost: selection.sourcePost)
         }
         .fullScreenCover(isPresented: $showAllRedgifsNiches) {
             RedgifsNicheBrowserView(featured: redgifsNiches, showSettings: $showSettings,
@@ -403,7 +404,7 @@ struct HomeFeedView: View {
                             presentedFullImage = HomeFullImagePresentation(
                                 id: post.stableID,
                                 url: post.mediaUrl.isEmpty ? post.cardPreviewURL : post.mediaUrl,
-                                previewURL: post.cardPreviewURL)
+                                previewURL: post.cardPreviewURL, sourcePost: post)
                         })
                         if let attachments = post.attachmentSummaries, !attachments.isEmpty,
                            NativeProviderAPI.archivePostRoute(post) != nil,
