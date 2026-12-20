@@ -410,8 +410,8 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
         cancel(record)
         hanimeVariantAttempts.removeValue(forKey: record.key)
         // A previous signed CDN URL may have expired. Recover the provider
-        // stream on retry. Archives and unknown/legacy sites have no fresh
-        // per-post resolver, so keep their original attachment URL.
+        // stream on retry. Archives keep their attachment URL as the exact
+        // selection while refreshing its CDN metadata from the original post.
         let identity = Post(key: record.key, id: record.postID, provider: record.provider)
         let needsFreshURL = MediaResolver.canResolveFreshURL(identity.providerKey)
         let retainedURL = needsFreshURL ? "" : (record.remoteURL ?? "")
@@ -419,7 +419,7 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
                       mediaUrl: retainedURL, thumbUrl: record.thumbnailRemoteURL,
                       pageUrl: record.pageURL ?? "",
                       type: record.mediaType ?? (record.kind == .hlsPackage ? "hls" : "video")),
-                 refreshSource: needsFreshURL)
+                 refreshSource: needsFreshURL || identity.providerKey?.isArchive == true)
     }
     func delete(_ record: DownloadRecord) {
         guard !deleting.contains(record.key) else { return }

@@ -119,7 +119,7 @@ struct PostCardView: View {
                 if let url = URL(string: post.pageUrl) { SourceWebsiteView(url: url).ignoresSafeArea() }
             }
             .fullScreenCover(isPresented: $fullImage) { FullComicView(url: post.mediaUrl.isEmpty ? post.cardPreviewURL : post.mediaUrl,
-                previewURL: post.cardPreviewURL) }
+                previewURL: post.cardPreviewURL, sourcePost: post) }
             .fullScreenCover(isPresented: $readingManga) {
                 MangaReaderView(post: post).environmentObject(store)
             }
@@ -869,11 +869,22 @@ private struct FullScreenPlayerController: UIViewControllerRepresentable {
 struct FullComicView: View {
     let url: String
     let previewURL: String
+    var sourcePost: Post? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var image: UIImage?
     @State private var preview: UIImage?
     @State private var comic = false
     @State private var error: String?
+    @State private var retry = 0
+    private var failurePanel: some View {
+        VStack(spacing: 10) {
+            Text("Image unavailable").font(.headline)
+            Text(error ?? "The image could not load.").font(.callout).multilineTextAlignment(.center)
+            Button("Retry image") { error = nil; retry += 1 }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("retry-full-image")
+        }.foregroundStyle(.white).padding(20).background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 16))
+    }
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -885,11 +896,14 @@ struct FullComicView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityHidden(true) // The scroll surface describes the image once it is ready.
                     .overlay(alignment: .bottom) {
-                        HStack(spacing: 7) { InfinityLoader(size: 25); Text("Loading full resolution").font(.caption) }
+                        Group {
+                            if error != nil { failurePanel }
+                            else { HStack(spacing: 7) { InfinityLoader(size: 25); Text("Loading full resolution").font(.caption) } }
+                        }
                             .padding(10).background(.black.opacity(0.65), in: Capsule())
                             .padding(.bottom, 20)
                     }
-            } else if let error { Text(error).foregroundStyle(.white).padding() }
+            } else if error != nil { failurePanel.padding() }
             else { VStack(spacing: 8) { InfinityLoader(size: 50); Text("Loading full image").font(.caption) }.foregroundStyle(.white) }
         }.overlay(alignment: .topTrailing) {
             HStack(spacing: 10) {
@@ -927,9 +941,16 @@ struct FullComicView: View {
                 preview = UIImage(cgImage: decoded.image)
             }
         }
-        .task(id: url) {
+        .task(id: "\(url)|\(retry)") {
+            error = nil
             do {
-                guard let location = (URL(string: url)?.isFileURL == true ? URL(string: url) : NativeProviderAPI.mediaURL(url)) else { throw URLError(.badURL) }
+                var address = url
+                if URL(string: url)?.isFileURL != true, let sourcePost, sourcePost.providerKey?.isArchive == true {
+                    let media = try await QuicktickAPIClient().resolveMedia(sourcePost, refreshArchive: retry > 0)
+                    address = media.mediaUrl
+                }
+                guard let location = (URL(string: address)?.isFileURL == true ? URL(string: address) : NativeProviderAPI.mediaURL(address)) else { throw URLError(.badURL) }
+                if retry > 0 { await MediaImagePipeline.shared.retryFailedImage(url: location) }
                 let full = try await MediaImagePipeline.shared.fullImage(url: location)
                 guard !Task.isCancelled else { return }
                 comic = full.comic
@@ -1138,3 +1159,4 @@ private struct MangaReaderPage: View {
         }
     }
 }
+

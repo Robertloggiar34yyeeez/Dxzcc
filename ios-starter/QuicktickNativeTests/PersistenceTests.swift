@@ -264,14 +264,14 @@ final class PersistenceTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let retried = expectation(description: "Retry received the saved attachment")
-        let address = "https://pawchive.pw/data/ab/clip.mp4"
+        let address = "https://file.pawchive.pw/data/ab/clip.mp4"
         let manager = await MainActor.run {
             DownloadManager(resolver: MediaResolver(api: QuicktickAPIClient()), directory: directory) {
                 post, refresh, _ in
                 XCTAssertEqual(post.providerKey, .pawchive)
                 XCTAssertEqual(post.mediaUrl, address)
                 XCTAssertEqual(post.pageUrl, "https://pawchive.pw/patreon/user/42/post/100")
-                XCTAssertFalse(refresh)
+                XCTAssertTrue(refresh)
                 retried.fulfill()
                 // Stop before any transfer; this test exercises the retry handoff.
                 throw URLError(.badURL)

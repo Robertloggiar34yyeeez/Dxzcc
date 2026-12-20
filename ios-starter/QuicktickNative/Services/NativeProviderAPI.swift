@@ -226,6 +226,13 @@ enum NativeProviderAPI {
         guard let url = URL(string: address, relativeTo: base)?.absoluteURL,
               url.scheme == "https", let host = url.host,
               host.lowercased() != quicktickHost else { return nil }
+        // Saved build-55 Pawchive posts used the website origin for files.
+        // Repair those known legacy URLs for favorites and cached previews.
+        if host.lowercased() == "pawchive.pw", url.path.hasPrefix("/data/") {
+            var fixed = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            fixed?.host = "file.pawchive.pw"
+            return fixed?.url
+        }
         return url
     }
 
@@ -1775,9 +1782,7 @@ extension NativeProviderAPI {
             guard let media = page.items.first?.mediaUrl else { throw APIError.invalidResponse }
             return ResolvedMedia(mediaUrl: media, type: page.items.first?.type ?? "video")
         case .coomer, .kemono, .pawchive:
-            // Posts retain a validated absolute archive attachment URL when
-            // available. A missing/removed file is not silently replaced by HTML.
-            throw APIError.server("This archive attachment is unavailable. Open the original post to check whether its file is still hosted.")
+            return try await archiveResolvedMedia(session: session, post: post)
         case .spankbang:
             return try await SpankBangPublicCatalog.resolve(session: session, post: post)
         case .erome:
@@ -2569,13 +2574,23 @@ extension NativeProviderAPI {
         }
         // The archive endpoint is publication-ordered; it does not expose
         // a supported popularity sort, so QuickTick reranks locally.
-        let path = creator.map { "/api/v1/\($0.service)/user/\($0.id)/posts" } ?? "/api/v1/posts"
+        let creatorPath = creator.map { "/api/v1/\($0.service)/user/\($0.id)" }
+        let path = creatorPath.map { provider == .pawchive ? $0 : $0 + "/posts" } ?? "/api/v1/posts"
         let endpoint = try url(origin + path, parameters)
         let data: Data
         var usedFallback = false
         do {
-            data = try await self.data(session: session, url: endpoint, provider: provider,
-                                       headers: archiveAcceptHeaders)
+            do {
+                data = try await self.data(session: session, url: endpoint, provider: provider,
+                                           headers: archiveAcceptHeaders)
+            } catch APIError.providerStatus(_, 404) where creatorPath != nil && provider != .pawchive {
+                // Older archive deployments use the schema's creator route
+                // without /posts. Only a missing route permits this fallback.
+                guard let legacyPath = creatorPath else { throw APIError.invalidResponse }
+                data = try await self.data(session: session,
+                    url: url(origin + legacyPath, parameters), provider: provider,
+                    headers: archiveAcceptHeaders)
+            }
         } catch APIError.providerStatus(_, 403) {
             throw APIError.server("\(provider.displayName) denied anonymous API access (HTTP 403). Its source currently requires site access; browse it in QuickTick to sign in if supported.")
         } catch APIError.providerStatus(_, 404) {
@@ -2656,7 +2671,8 @@ extension NativeProviderAPI {
     static func archivePostRoute(_ post: Post) -> (service: String, user: String, id: String)? {
         guard let provider = post.providerKey, provider.isArchive,
               let link = URL(string: post.pageUrl),
-              link.scheme == "https", link.host?.lowercased() == origin(provider).host,
+              link.scheme == "https", link.user == nil, link.password == nil, link.port == nil,
+              link.host?.lowercased() == origin(provider).host,
               link.pathComponents.count == 6,
               link.pathComponents[2] == "user", link.pathComponents[4] == "post"
         else { return nil }
@@ -2686,17 +2702,18 @@ extension NativeProviderAPI {
             let textBody = text(entry["content"] ?? entry["body"])
             guard !textBody.isEmpty else { return nil }
             return PostComment(id: text(entry["id"]).isEmpty ? String(index) : text(entry["id"]),
-                               author: text(entry["author"] ?? entry["username"] ?? entry["user"]),
+                               author: text(entry["author"] ?? entry["username"] ?? entry["user"] ?? entry["commenter"]),
                                body: textBody, score: number(entry["score"]),
                                createdAt: text(entry["created_at"] ?? entry["published"]))
         }
         return CommentPage(items: items, available: true, message: nil)
     }
 
-    static func archiveItems(_ row: [String: Any], provider: Provider, immersive: Bool = false,
+    static func archiveItems(_ payload: [String: Any], provider: Provider, immersive: Bool = false,
                              videosOnly: Bool = false, locallyMatching: [String] = [],
                              dateFormatter: ISO8601DateFormatter = ISO8601DateFormatter()) -> [Post] {
         guard provider.isArchive else { return [] }
+        let row = archiveDetailRow(payload)
         let service = text(row["service"]).lowercased(), user = text(row["user"])
         let id = text(row["id"]), title = text(row["title"])
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
@@ -2743,7 +2760,7 @@ extension NativeProviderAPI {
         // attachment index in the stable key across Home and Immersive.
         for (index, file) in attachments.prefix(256).enumerated() {
             let name = text(file["name"]), path = text(file["path"])
-            guard let media = archiveMediaURL(path: path, provider: provider) else { continue }
+            guard let media = archiveMediaURL(path: path, provider: provider, server: text(file["server"])) else { continue }
             let recognizedKind = mediaKind(media.pathExtension) ?? mediaKind((name as NSString).pathExtension)
             let attachmentID = "\(provider.rawValue):\(service):\(user):\(id):\(index)"
             if !immersive && !videosOnly && recognizedKind != "image",
@@ -2802,7 +2819,46 @@ extension NativeProviderAPI {
         return limited
     }
 
-    static func archiveMediaURL(path: String, provider: Provider, thumbnail: Bool = false) -> URL? {
+    // Detail responses on newer Kemono/Coomer deployments separate post
+    // metadata from the file records that name each attachment's CDN server.
+    static func archiveDetailRow(_ payload: [String: Any]) -> [String: Any] {
+        guard var post = payload["post"] as? [String: Any] else { return payload }
+        let files = rows(payload["attachments"]) + rows(payload["previews"])
+        func merged(_ file: [String: Any]) -> [String: Any] {
+            guard let match = files.first(where: { text($0["path"]) == text(file["path"]) }) else { return file }
+            return file.merging(match) { _, advertised in advertised }
+        }
+        if let file = post["file"] as? [String: Any] { post["file"] = merged(file) }
+        post["attachments"] = rows(post["attachments"]).map(merged)
+        return post
+    }
+
+    static func archiveResolvedMedia(session: URLSession, post: Post) async throws -> ResolvedMedia {
+        guard let provider = post.providerKey, let route = archivePostRoute(post) else { throw APIError.invalidResponse }
+        let endpoint = try url(origin(provider).absoluteString
+            + "/api/v1/\(route.service)/user/\(route.user)/post/\(route.id)")
+        let bytes = try await data(session: session, url: endpoint, provider: provider, headers: archiveAcceptHeaders)
+        guard let payload = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw APIError.invalidResponse }
+        let row = archiveDetailRow(payload)
+        guard text(row["id"]) == route.id, archiveRowMatchesCreator(row, service: route.service, id: route.user) else {
+            throw APIError.invalidResponse
+        }
+        let items = archiveItems(row, provider: provider)
+        // A changed CDN host must not change the selected attachment. Match
+        // the original file path before considering the stable attachment key.
+        let match: Post?
+        if let original = URL(string: post.mediaUrl), !post.mediaUrl.isEmpty {
+            match = items.first { URL(string: $0.mediaUrl)?.path == original.path }
+        } else {
+            match = items.first { $0.stableID == post.stableID }
+        }
+        guard let match, match.type == post.type.lowercased() else {
+            throw APIError.server("This archive attachment is no longer available in the original post.")
+        }
+        return ResolvedMedia(mediaUrl: match.mediaUrl, type: match.type)
+    }
+
+    static func archiveMediaURL(path: String, provider: Provider, thumbnail: Bool = false, server: String = "") -> URL? {
         guard provider.isArchive,
               !path.isEmpty, !path.contains("\\"),
               !path.contains("..") else { return nil }
@@ -2812,18 +2868,27 @@ extension NativeProviderAPI {
             guard parsed.scheme == "https", parsed.user == nil, parsed.password == nil, parsed.port == nil,
                   let host = parsed.host?.lowercased(),
                   host == domain || host.hasSuffix("." + domain) else { return nil }
-            // Pawchive may return a first-party CDN URL. Keep that explicit
-            // location instead of guessing a separate thumbnail service.
-            if provider == .pawchive { return parsed }
-            suffix = parsed.path
+            // Repair website-host URLs created by the first Pawchive adapter.
+            // Preserve explicit first-party CDN locations and query strings.
+            if provider == .pawchive, host == domain, parsed.path.hasPrefix("/data/") {
+                var fixed = URLComponents(url: parsed, resolvingAgainstBaseURL: false)
+                fixed?.host = "file.pawchive.pw"
+                return fixed?.url
+            }
+            return parsed
         }
         if suffix.hasPrefix("/data/") { suffix = String(suffix.dropFirst(5)) }
         if suffix.hasPrefix("data/") { suffix = String(suffix.dropFirst(4)) }
         guard suffix.hasPrefix("/"), !suffix.hasPrefix("//") else { return nil }
-        // Use the original Pawchive image for previews until a separate
-        // thumbnail origin is advertised. The image pipeline downsamples it.
-        let base = thumbnail && provider != .pawchive
-            ? "https://img.\(domain)/thumbnail/data" : "https://\(domain)/data"
+        let base: String
+        if thumbnail { base = "https://img.\(domain)/thumbnail/data" }
+        else if !server.isEmpty {
+            guard let cdn = URL(string: server), cdn.scheme == "https", cdn.user == nil,
+                  cdn.password == nil, cdn.port == nil, let host = cdn.host?.lowercased(),
+                  host == domain || host.hasSuffix("." + domain),
+                  ["", "/", "/data", "/data/"].contains(cdn.path), cdn.query == nil, cdn.fragment == nil else { return nil }
+            base = "https://\(host)/data"
+        } else { base = provider == .pawchive ? "https://file.pawchive.pw/data" : "https://\(domain)/data" }
         return URL(string: base + suffix)
     }
 }

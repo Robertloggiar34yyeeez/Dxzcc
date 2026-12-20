@@ -20,7 +20,7 @@ actor MediaImagePipeline {
     private var prefetchedGIF: (key: String, bytes: Data)?
     private var flights: [String: Task<Data, Error>] = [:]
     private var waiters: [String: Set<UUID>] = [:]
-    private var unavailableUntil: [String: Date] = [:]
+    private var unavailableUntil: [String: (deadline: Date, message: String)] = [:]
     private(set) var hits = 0
     private(set) var misses = 0
     init(session: URLSession? = nil) {
@@ -107,7 +107,7 @@ actor MediaImagePipeline {
         // A provider may return 403/404 for hundreds of expired thumbnails.
         // Avoid repeatedly sending the same failed request while a user scrolls;
         // retry shortly afterward in case a CDN recovers.
-        if let deadline = unavailableUntil[key], deadline > .now { throw URLError(.badServerResponse) }
+        if let failure = unavailableUntil[key], failure.deadline > .now { throw APIError.server(failure.message) }
         let pending: Task<Data, Error>
         if let shared = flights[key] { pending = shared }
         else {
@@ -120,7 +120,14 @@ actor MediaImagePipeline {
                     request.setValue(value, forHTTPHeaderField: header)
                 }
                 let (data, response) = try await session.data(for: request)
-                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), data.count <= 32 * 1024 * 1024 else { throw URLError(.badServerResponse) }
+                guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+                guard (200..<300).contains(http.statusCode) else {
+                    if let provider = Provider.identifyPage(url.absoluteString) {
+                        throw APIError.providerStatus(provider, http.statusCode)
+                    }
+                    throw APIError.server("Image request failed (HTTP \(http.statusCode)). Try again later.")
+                }
+                guard data.count <= 32 * 1024 * 1024 else { throw APIError.server("This image exceeds the 32 MB viewing limit.") }
                 return data
             }
             flights[key] = pending
@@ -136,13 +143,13 @@ actor MediaImagePipeline {
             } catch {
                 if !Task.isCancelled {
                     if unavailableUntil.count >= 128 {
-                        unavailableUntil = unavailableUntil.filter { $0.value > .now }
+                        unavailableUntil = unavailableUntil.filter { $0.value.deadline > .now }
                         if unavailableUntil.count >= 128,
-                           let earliest = unavailableUntil.min(by: { $0.value < $1.value })?.key {
+                           let earliest = unavailableUntil.min(by: { $0.value.deadline < $1.value.deadline })?.key {
                             unavailableUntil.removeValue(forKey: earliest)
                         }
                     }
-                    unavailableUntil[key] = .now.addingTimeInterval(8)
+                    unavailableUntil[key] = (.now.addingTimeInterval(8), error.localizedDescription)
                 }
                 throw error
             }
@@ -161,6 +168,7 @@ actor MediaImagePipeline {
     }
     private func touch(_ key: String) { order.removeAll { $0 == key }; order.append(key) }
     func clearDecoded() { images.removeAll(); order.removeAll(); bytes = 0; prefetchedGIF = nil; unavailableUntil.removeAll() }
+    func retryFailedImage(url: URL) { unavailableUntil.removeValue(forKey: url.absoluteString) }
     /// Analysis may reuse decoded previews only. It cannot trigger network traffic.
     func cachedAnalysisImage(raw: String) -> DecodedMediaImage? {
         guard let key = order.reversed().first(where: { $0.hasPrefix(raw + ":") }), let value = images[key] else { return nil }
@@ -174,3 +182,4 @@ actor MediaImagePipeline {
     }
     var decodedBytes: Int { bytes }
 }
+

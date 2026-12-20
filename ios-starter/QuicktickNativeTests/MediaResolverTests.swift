@@ -16,7 +16,12 @@ private final class MediaProtocol: URLProtocol, @unchecked Sendable {
         Self.counter.increment()
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        let payload = request.url?.path.contains("/embed/") == true ? #"<script>var hash='00112233445566778899aabbccddeeff';</script>"# : #"{"sources":{"mp4":{"1080p":{"src":"https://example.invalid/video.mp4"}}}}"#
+        let payload: String
+        if request.url?.path == "/api/v1/patreon/user/42/post/100" {
+            payload = #"{"id":"100","service":"patreon","user":"42","file":{"name":"clip.mp4","path":"/ab/clip.mp4"}}"#
+        } else {
+            payload = request.url?.path.contains("/embed/") == true ? #"<script>var hash='00112233445566778899aabbccddeeff';</script>"# : #"{"sources":{"mp4":{"1080p":{"src":"https://example.invalid/video.mp4"}}}}"#
+        }
         client?.urlProtocol(self, didLoad: Data(payload.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
@@ -41,20 +46,21 @@ final class MediaResolverTests: XCTestCase {
         XCTAssertGreaterThan(MediaProtocol.counter.value, first)
     }
 
-    func testPawchiveRetryRetainsDirectAttachmentWithoutCatalogRequests() async throws {
+    func testPawchiveRetryRefreshesTheSameAttachmentFromPostDetails() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MediaProtocol.self]
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
         let resolver = MediaResolver(api: QuicktickAPIClient(baseURL: nil, session: session))
         let post = Post(key: "pawchive:patreon:42:100:0", id: "100", provider: "Pawchive",
-                        mediaUrl: "https://pawchive.pw/data/ab/clip.mp4", type: "video")
+                        mediaUrl: "https://file.pawchive.pw/data/ab/clip.mp4",
+                        pageUrl: "https://pawchive.pw/patreon/user/42/post/100", type: "video")
         let before = MediaProtocol.counter.value
         let first = try await resolver.resolve(post)
         let retried = try await resolver.resolve(post, refresh: true)
         XCTAssertEqual(first.mediaUrl, post.mediaUrl)
         XCTAssertEqual(retried.mediaUrl, post.mediaUrl)
-        XCTAssertEqual(MediaProtocol.counter.value, before)
+        XCTAssertEqual(MediaProtocol.counter.value, before + 1)
     }
 
     @MainActor func testPlaybackErrorsRespectProviderAccessAndRateLimits() {
