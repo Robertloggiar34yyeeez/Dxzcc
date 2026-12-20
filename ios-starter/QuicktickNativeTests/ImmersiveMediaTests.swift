@@ -120,6 +120,23 @@ final class ImmersiveMediaTests: XCTestCase {
             backgroundAudioVisible: false), 106)
     }
 
+    func testImmersiveTimelineTrackAlignmentAndScrubbing() {
+        let widths: [CGFloat] = [300, 370, 900]
+        for width in widths {
+            let layout = ImmersiveTimelineGeometry(width: width, height: 44)
+            XCTAssertEqual(layout.centerY, 37)
+            XCTAssertEqual(layout.x(for: 0), 6)
+            XCTAssertEqual(layout.x(for: 0.5), width / 2)
+            XCTAssertEqual(layout.x(for: 1), width - 6)
+            XCTAssertEqual(layout.progress(at: layout.x(for: 0.25)), 0.25, accuracy: 0.0001)
+            XCTAssertEqual(layout.progress(at: -10), 0)
+            XCTAssertEqual(layout.progress(at: width + 10), 1)
+        }
+        let collapsed = ImmersiveTimelineGeometry(width: 0, height: 0)
+        XCTAssertEqual(collapsed.trackWidth, 0)
+        XCTAssertEqual(collapsed.progress(at: 0), 0)
+    }
+
     func testImmersiveAspectFitAcrossRotationAndSplitWindows() {
         for available in [CGSize(width: 1280, height: 900), CGSize(width: 900, height: 1280), CGSize(width: 600, height: 800)] {
             for ratio: CGFloat in [9 / 16, 16 / 9, 1, 4 / 3] {
