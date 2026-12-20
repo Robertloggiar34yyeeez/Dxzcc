@@ -1183,7 +1183,7 @@ final class AppStore: ObservableObject {
             emitter.finish()
             // Cancellation of an archive waiter does not kill its existing
             // cache-fill task. For other providers stop unused network work.
-            if provider != .coomer && provider != .kemono {
+            if !provider.isArchive {
                 if primary == nil { primaryFlight.cancel() }
                 if secondary == nil { secondaryFlight.cancel() }
             }
@@ -2018,3 +2018,4 @@ private extension Array where Element == String {
         return filter { seen.insert($0.lowercased()).inserted }
     }
 }
+

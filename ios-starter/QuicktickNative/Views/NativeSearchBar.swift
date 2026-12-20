@@ -25,7 +25,7 @@ struct NativeSearchBar: View {
         self.immersive = immersive; _focusRequested = focusRequested
     }
     private var tab: Int { immersive ? 1 : 0 }
-    private var isArchive: Bool { store.selectedProvider == .kemono || store.selectedProvider == .coomer }
+    private var isArchive: Bool { store.selectedProvider.isArchive }
     private var browsingPopularArtists: Bool {
         isArchive && form.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -222,7 +222,7 @@ struct NativeSearchBar: View {
         if ProcessInfo.processInfo.arguments.contains("--ui-testing") { return }
         #endif
         let provider = store.selectedProvider
-        guard provider == .rule34 || provider == .kemono || provider == .coomer,
+        guard provider == .rule34 || provider.isArchive,
               form.archiveCreatorReference == nil else { return }
         let query: String
         if provider == .rule34 {
@@ -683,3 +683,4 @@ private struct RedgifsSearchNichePicker: View {
         }
     }
 }
+

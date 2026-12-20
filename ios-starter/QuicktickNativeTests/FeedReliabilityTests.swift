@@ -623,7 +623,7 @@ final class FeedReliabilityTests: XCTestCase {
         XCTAssertTrue(NativeProviderAPI.archiveRowMatchesCreator(selected, service: "fanbox", id: "42"))
         XCTAssertFalse(NativeProviderAPI.archiveRowMatchesCreator(selected, service: "patreon", id: "42"))
         XCTAssertFalse(NativeProviderAPI.archiveRowMatchesCreator(selected, service: "fanbox", id: "420"))
-        for provider in [Provider.coomer, .kemono] {
+        for provider in [Provider.coomer, .kemono, .pawchive] {
             let row: [String: Any] = ["service": "fanbox", "user": "42", "id": "sample",
                                       "file": ["name": "cover.jpg", "path": "/ab/cover.jpg"]]
             let posts = NativeProviderAPI.archiveItems(row, provider: provider)
@@ -650,7 +650,7 @@ final class FeedReliabilityTests: XCTestCase {
         let images = (0..<18).map { ["name": "photo\($0).jpg", "path": "/ab/photo\($0).jpg"] }
         let attachments = images + [["name": "clip.mp4", "path": "/ab/clip.mp4"], ["name": "audio.mp3", "path": "/ab/audio.mp3"]]
         let row: [String: Any] = ["service": "fanbox", "user": "42", "id": "sample", "attachments": attachments]
-        for provider in [Provider.coomer, .kemono] {
+        for provider in [Provider.coomer, .kemono, .pawchive] {
             let items = NativeProviderAPI.archiveItems(row, provider: provider)
             XCTAssertEqual(items.filter { $0.type == "image" }.count, 12)
             XCTAssertTrue(items.contains { $0.stableID.hasSuffix(":18") && $0.type == "video" })
@@ -670,7 +670,7 @@ final class FeedReliabilityTests: XCTestCase {
                 ["name": "invalid.zip", "path": "https://example.invalid/invalid.zip"]
             ]
         ]
-        for provider in [Provider.coomer, .kemono] {
+        for provider in [Provider.coomer, .kemono, .pawchive] {
             let items = NativeProviderAPI.archiveItems(row, provider: provider)
             XCTAssertEqual(items.map(\.type), ["image", "audio"])
             let cover = try XCTUnwrap(items.first)
@@ -881,3 +881,4 @@ final class FeedReliabilityTests: XCTestCase {
         store.handleMemoryPressure()
     }
 }
+

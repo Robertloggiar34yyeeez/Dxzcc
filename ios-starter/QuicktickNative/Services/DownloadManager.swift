@@ -410,14 +410,16 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
         cancel(record)
         hanimeVariantAttempts.removeValue(forKey: record.key)
         // A previous signed CDN URL may have expired. Recover the provider
-        // stream on retry, retaining direct URLs for unknown/legacy sites.
+        // stream on retry. Archives and unknown/legacy sites have no fresh
+        // per-post resolver, so keep their original attachment URL.
         let identity = Post(key: record.key, id: record.postID, provider: record.provider)
-        let retainedURL = identity.providerKey == nil ? (record.remoteURL ?? "") : ""
+        let needsFreshURL = MediaResolver.canResolveFreshURL(identity.providerKey)
+        let retainedURL = needsFreshURL ? "" : (record.remoteURL ?? "")
         download(Post(key: record.key, id: record.postID, provider: record.provider, tags: record.tags,
                       mediaUrl: retainedURL, thumbUrl: record.thumbnailRemoteURL,
                       pageUrl: record.pageURL ?? "",
                       type: record.mediaType ?? (record.kind == .hlsPackage ? "hls" : "video")),
-                 refreshSource: identity.providerKey != nil)
+                 refreshSource: needsFreshURL)
     }
     func delete(_ record: DownloadRecord) {
         guard !deleting.contains(record.key) else { return }
@@ -1175,3 +1177,4 @@ actor DownloadSizeReader {
         return size
     }
 }
+

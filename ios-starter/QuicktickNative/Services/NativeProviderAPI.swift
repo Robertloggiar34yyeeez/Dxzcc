@@ -214,6 +214,7 @@ enum NativeProviderAPI {
         case .hhaven: URL(string: "https://hentaihaven.xxx")!
         case .coomer: URL(string: "https://coomer.st")!
         case .kemono: URL(string: "https://kemono.cr")!
+        case .pawchive: URL(string: "https://pawchive.pw")!
         case .nhentai: URL(string: "https://nhentai.net")!
         }
     }
@@ -452,7 +453,7 @@ enum NativeProviderAPI {
         posts.filter { post in
             post.providerKey == provider && (!immersive || post.isImmersiveMedia)
                 && query.included.allSatisfy { term in
-                    if (provider == .coomer || provider == .kemono), let creator = archiveCreatorRoute(term) {
+                    if provider.isArchive, let creator = archiveCreatorRoute(term) {
                         guard let route = archivePostRoute(post) else { return false }
                         return route.service == creator.service && route.user == creator.id
                     }
@@ -466,7 +467,7 @@ enum NativeProviderAPI {
         return PostPage(items: rows.filter { post in
             guard !post.id.isEmpty, seen.insert(post.stableID).inserted,
                   !immersive || post.isImmersiveMedia else { return false }
-            if post.providerKey == .rule34 || post.providerKey == .kemono {
+            if post.providerKey == .rule34 || post.providerKey == .kemono || post.providerKey == .pawchive {
                 // Apply canonical aliases and whole families (furry/anthro)
                 // consistently with the feed and the user's explicit bans.
                 return !RecommendationTagRules.rejects(post, exclusions: query.excluded)
@@ -1773,7 +1774,7 @@ extension NativeProviderAPI {
             let page = try await rule34(session: session, credentials: credentials, query: QueryParser.parse(""), page: 1, sort: "recent", immersive: false, id: post.id)
             guard let media = page.items.first?.mediaUrl else { throw APIError.invalidResponse }
             return ResolvedMedia(mediaUrl: media, type: page.items.first?.type ?? "video")
-        case .coomer, .kemono:
+        case .coomer, .kemono, .pawchive:
             // Posts retain a validated absolute archive attachment URL when
             // available. A missing/removed file is not silently replaced by HTML.
             throw APIError.server("This archive attachment is unavailable. Open the original post to check whether its file is still hosted.")
@@ -1872,7 +1873,7 @@ extension NativeProviderAPI {
     static func quality(_ value: String) -> Int { Int(value.filter(\.isNumber)) ?? 0 }
 
     static func comments(session: URLSession, credentials: ProviderCredentials, post: Post) async throws -> CommentPage {
-        if post.providerKey == .coomer || post.providerKey == .kemono {
+        if post.providerKey?.isArchive == true {
             return try await archiveComments(session: session, post: post)
         }
         guard post.providerKey == .rule34 else { return CommentPage(items: [], available: false, message: "This provider has no supported direct comments API.") }
@@ -2501,7 +2502,7 @@ extension NativeProviderAPI {
     }
 
     static func archiveCreators(session: URLSession, provider: Provider) async throws -> [ArchiveCreator] {
-        guard provider == .kemono || provider == .coomer else { return [] }
+        guard provider.isArchive else { return [] }
         // /creators is used by the archive's current frontend; older instances
         // publish the same JSON list as /creators.txt.
         var lastError: Error = APIError.invalidResponse
@@ -2545,11 +2546,11 @@ extension NativeProviderAPI {
         }
     }
 
-    // Both public archives expose Kemono API v1-style post lists. Treat them
+    // Public archives expose Kemono API v1-style post lists. Treat them
     // as content sources, never as login credentials or automatic upload targets.
     static func archivePosts(session: URLSession, provider: Provider,
                              query: ParsedQuery, page: Int, immersive: Bool) async throws -> PostPage {
-        guard provider == .kemono || provider == .coomer else { throw APIError.invalidResponse }
+        guard provider.isArchive else { throw APIError.invalidResponse }
         let origin = origin(provider).absoluteString
         // The API uses 50 source posts per page, not 150. Skipping by 150
         // silently lost two pages and made searches appear exhausted. Public
@@ -2653,7 +2654,7 @@ extension NativeProviderAPI {
     }
 
     static func archivePostRoute(_ post: Post) -> (service: String, user: String, id: String)? {
-        guard let provider = post.providerKey, provider == .coomer || provider == .kemono,
+        guard let provider = post.providerKey, provider.isArchive,
               let link = URL(string: post.pageUrl),
               link.scheme == "https", link.host?.lowercased() == origin(provider).host,
               link.pathComponents.count == 6,
@@ -2695,7 +2696,7 @@ extension NativeProviderAPI {
     static func archiveItems(_ row: [String: Any], provider: Provider, immersive: Bool = false,
                              videosOnly: Bool = false, locallyMatching: [String] = [],
                              dateFormatter: ISO8601DateFormatter = ISO8601DateFormatter()) -> [Post] {
-        guard provider == .kemono || provider == .coomer else { return [] }
+        guard provider.isArchive else { return [] }
         let service = text(row["service"]).lowercased(), user = text(row["user"])
         let id = text(row["id"]), title = text(row["title"])
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
@@ -2802,20 +2803,27 @@ extension NativeProviderAPI {
     }
 
     static func archiveMediaURL(path: String, provider: Provider, thumbnail: Bool = false) -> URL? {
-        guard provider == .coomer || provider == .kemono,
+        guard provider.isArchive,
               !path.isEmpty, !path.contains("\\"),
               !path.contains("..") else { return nil }
-        let domain = provider == .coomer ? "coomer.st" : "kemono.cr"
+        guard let domain = provider.archiveDomain else { return nil }
         var suffix = path
         if let parsed = URL(string: path), parsed.scheme != nil {
-            guard parsed.scheme == "https", let host = parsed.host?.lowercased(),
+            guard parsed.scheme == "https", parsed.user == nil, parsed.password == nil, parsed.port == nil,
+                  let host = parsed.host?.lowercased(),
                   host == domain || host.hasSuffix("." + domain) else { return nil }
+            // Pawchive may return a first-party CDN URL. Keep that explicit
+            // location instead of guessing a separate thumbnail service.
+            if provider == .pawchive { return parsed }
             suffix = parsed.path
         }
         if suffix.hasPrefix("/data/") { suffix = String(suffix.dropFirst(5)) }
         if suffix.hasPrefix("data/") { suffix = String(suffix.dropFirst(4)) }
         guard suffix.hasPrefix("/"), !suffix.hasPrefix("//") else { return nil }
-        let base = thumbnail ? "https://img.\(domain)/thumbnail/data" : "https://\(domain)/data"
+        // Use the original Pawchive image for previews until a separate
+        // thumbnail origin is advertised. The image pipeline downsamples it.
+        let base = thumbnail && provider != .pawchive
+            ? "https://img.\(domain)/thumbnail/data" : "https://\(domain)/data"
         return URL(string: base + suffix)
     }
 }
@@ -3179,3 +3187,4 @@ struct HanimeDownloadWebView: UIViewRepresentable {
         }
     }
 }
+

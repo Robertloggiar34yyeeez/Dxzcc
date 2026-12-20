@@ -891,7 +891,7 @@ actor RecommendationEngine {
         let source = post.provider.lowercased()
         let artistCredits = ArtistAttribution.credited(in: post, taxonomy: taxonomy).map { "artist:" + $0 }
         let raw = (post.tags + artistCredits + [post.caption, post.category].compactMap { $0 }).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        if [Provider.rule34.rawValue, Provider.kemono.rawValue,
+        if [Provider.rule34.rawValue, Provider.kemono.rawValue, Provider.pawchive.rawValue,
             Provider.nhentai.rawValue, Provider.hhaven.rawValue, Provider.hanime.rawValue].contains(source) {
             let values = raw.flatMap { value in
                 let tag = value.lowercased()
@@ -1345,7 +1345,7 @@ actor RecommendationEngine {
             let series = post.id.replacingOccurrences(of: #"-[0-9]+$"#, with: "", options: .regularExpression)
             if !series.isEmpty { topics.insert("franchise:" + series) }
         }
-        if post.providerKey == .kemono || post.providerKey == .coomer {
+        if post.providerKey?.isArchive == true {
             // Each archive API post can unfold into twelve media attachments.
             // Treat those files as one presentation cluster, not independent
             // votes that push other artists off the first feed screen.
@@ -1672,7 +1672,7 @@ actor RecommendationEngine {
     }
 
     private func isTermAllowed(source: String, term: String) -> Bool {
-        if source == Provider.rule34.rawValue || source == Provider.kemono.rawValue { return !term.isEmpty }
+        if source == Provider.rule34.rawValue || source == Provider.kemono.rawValue || source == Provider.pawchive.rawValue { return !term.isEmpty }
         return term.count >= 3 && !stopwords.contains(term) && Int(term) == nil
     }
 
@@ -1681,7 +1681,7 @@ actor RecommendationEngine {
     }
 
     private func tasteTokens(source: String, values: [String]) -> [String] {
-        if source == Provider.rule34.rawValue || source == Provider.kemono.rawValue {
+        if source == Provider.rule34.rawValue || source == Provider.kemono.rawValue || source == Provider.pawchive.rawValue {
             var used = Set<String>()
             return values.map { RecommendationTagRules.canonical($0) }
                 .filter { !$0.isEmpty && used.insert($0).inserted }
@@ -1810,3 +1810,4 @@ actor RecommendationEngine {
 
     private func clamp(_ value: Double, _ low: Double, _ high: Double) -> Double { max(low, min(high, value)) }
 }
+

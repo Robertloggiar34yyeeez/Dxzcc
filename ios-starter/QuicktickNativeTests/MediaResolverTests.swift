@@ -41,6 +41,22 @@ final class MediaResolverTests: XCTestCase {
         XCTAssertGreaterThan(MediaProtocol.counter.value, first)
     }
 
+    func testPawchiveRetryRetainsDirectAttachmentWithoutCatalogRequests() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MediaProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let resolver = MediaResolver(api: QuicktickAPIClient(baseURL: nil, session: session))
+        let post = Post(key: "pawchive:patreon:42:100:0", id: "100", provider: "Pawchive",
+                        mediaUrl: "https://pawchive.pw/data/ab/clip.mp4", type: "video")
+        let before = MediaProtocol.counter.value
+        let first = try await resolver.resolve(post)
+        let retried = try await resolver.resolve(post, refresh: true)
+        XCTAssertEqual(first.mediaUrl, post.mediaUrl)
+        XCTAssertEqual(retried.mediaUrl, post.mediaUrl)
+        XCTAssertEqual(MediaProtocol.counter.value, before)
+    }
+
     @MainActor func testPlaybackErrorsRespectProviderAccessAndRateLimits() {
         for status in [401, 403, 429, 451] {
             XCTAssertFalse(PlayerPool.shouldRefreshRemoteFailure(status))
@@ -116,3 +132,4 @@ final class FeedPaginationTests: XCTestCase {
         XCTAssertEqual(video.cardPreviewURL, video.thumbUrl)
     }
 }
+
