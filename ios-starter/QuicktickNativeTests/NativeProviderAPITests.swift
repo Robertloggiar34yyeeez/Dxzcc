@@ -421,6 +421,38 @@ private final class RateLimitProtocol: URLProtocol, @unchecked Sendable {
 }
 
 final class NativeProviderAPITests: XCTestCase {
+    func testArchiveCreatorDisplayNameUsesExactIdentityWithoutChangingSearchRoute() async throws {
+        let (api, session) = client(); defer { session.invalidateAndCancel() }
+        NativeProviderProtocol.log.reset()
+        let row: [String: Any] = ["id": "110", "service": "fanbox", "user": "42",
+            "title": "Studio notes", "file": ["name": "picture.jpg", "path": "/ab/cd.jpg"]]
+        let post = try XCTUnwrap(NativeProviderAPI.archiveItems(row, provider: .pawchive).first)
+        XCTAssertEqual(post.creator, "42")
+        let reference = try XCTUnwrap(post.archiveCreatorReference)
+        XCTAssertEqual(reference, "creator:fanbox:42")
+        XCTAssertEqual(ArchiveCreator.fallbackLabel(reference: reference, providedName: post.creator),
+                       "Unknown artist · fanbox")
+        let label = await api.archiveCreatorLabel(provider: .pawchive, reference: reference)
+        XCTAssertEqual(label, "Fixture Artist · fanbox")
+        let cached = await api.archiveCreatorLabel(provider: .pawchive, reference: reference)
+        XCTAssertEqual(cached, label)
+        XCTAssertEqual(NativeProviderProtocol.log.snapshot().filter { $0.url?.path == "/api/v1/creators" }.count, 1)
+        let feed = try await api.posts(provider: .pawchive, query: QueryParser.parse(reference), page: 1)
+        XCTAssertFalse(feed.items.isEmpty)
+        XCTAssertTrue(NativeProviderProtocol.log.snapshot().contains { $0.url?.path == "/api/v1/fanbox/user/42" })
+        XCTAssertFalse(NativeProviderProtocol.log.snapshot().contains { $0.url?.path == "/api/v1/posts" })
+        let sameID = [ArchiveCreator(name: "Different artist", service: "patreon", id: "42", favorites: 1),
+                      ArchiveCreator(name: "Fixture Artist", service: "fanbox", id: "42", favorites: 2)]
+        XCTAssertEqual(ArchiveCreator.label(in: sameID, reference: reference), "Fixture Artist · fanbox")
+        XCTAssertNil(ArchiveCreator.label(in: sameID, reference: "creator:fanbox:99"))
+        var offline = post
+        offline.pageUrl = ""
+        XCTAssertEqual(offline.archiveCreatorReference, reference)
+        var foreign = post
+        foreign.pageUrl = "https://kemono.cr/fanbox/user/42/post/110"
+        XCTAssertNil(foreign.archiveCreatorReference)
+    }
+
     func testPawchiveKeywordBrowseDoesNotFetchCreatorDirectory() async throws {
         let (api, session) = client(); defer { session.invalidateAndCancel() }
         NativeProviderProtocol.log.reset()

@@ -78,6 +78,20 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
 
     var attachmentGroup: String? { Self.attachmentGroup(for: stableID) }
 
+    /// The display name must never replace this service/user identity.
+    var archiveCreatorReference: String? {
+        guard let provider = providerKey, provider.isArchive else { return nil }
+        let reference: String
+        if let route = NativeProviderAPI.archivePostRoute(self) {
+            reference = "creator:\(route.service):\(route.user)"
+        } else if pageUrl.isEmpty, let group = attachmentGroup {
+            let parts = group.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 4, Provider.identify(String(parts[0])) == provider else { return nil }
+            reference = "creator:\(parts[1]):\(parts[2])"
+        } else { return nil }
+        return NativeProviderAPI.archiveCreatorRoute(reference) != nil ? reference : nil
+    }
+
     var primaryAudioAttachment: Post? {
         (attachmentSummaries ?? []).compactMap { audioAttachment($0) }.first
     }

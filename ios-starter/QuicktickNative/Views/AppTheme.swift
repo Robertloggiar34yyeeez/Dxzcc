@@ -566,17 +566,49 @@ struct PostTagsView: View {
     let post: Post
     @Environment(\.dismiss) private var dismiss
     @State private var creditedArtists: [String] = []
+    @State private var archiveArtistLabel: String?
     @State private var copiedTag: String?
+
+    private var archiveCredit: String? {
+        guard let reference = post.archiveCreatorReference,
+              let route = NativeProviderAPI.archiveCreatorRoute(reference) else { return nil }
+        let name = TasteConcepts.canonical(post.creator ?? "")
+        return name.isEmpty ? TasteConcepts.canonical(route.id) : name
+    }
+    private func isArchiveCredit(_ artist: String) -> Bool {
+        guard let reference = post.archiveCreatorReference,
+              let route = NativeProviderAPI.archiveCreatorRoute(reference) else { return false }
+        let raw = TasteConcepts.canonical(artist)
+        let bare = raw.hasPrefix("artist:") ? String(raw.dropFirst(7)) : raw
+        return bare == archiveCredit || bare == TasteConcepts.canonical(route.id)
+    }
+    private var displayedArtists: [String] {
+        guard let credit = archiveCredit else { return creditedArtists }
+        return [credit] + creditedArtists.filter { !isArchiveCredit($0) }
+    }
+    private func artistLabel(_ artist: String) -> String {
+        if isArchiveCredit(artist), let reference = post.archiveCreatorReference {
+            return archiveArtistLabel ?? ArchiveCreator.fallbackLabel(reference: reference, providedName: post.creator)
+        }
+        return artist.replacingOccurrences(of: "_", with: " ")
+    }
     private var remainingTags: [String] {
-        let credits = Set(creditedArtists.map(RecommendationTagRules.canonical))
+        let credits = Set(displayedArtists.map(RecommendationTagRules.canonical))
         return Array(Set(post.tags)).filter { tag in
             let canonical = RecommendationTagRules.canonical(tag)
             let bare = canonical.hasPrefix("artist:") ? String(canonical.dropFirst(7)) : canonical
-            return !credits.contains(bare)
+            return !credits.contains(bare) && !isArchiveCredit(tag)
         }.sorted()
     }
 
     private func searchArtist(_ artist: String) {
+        if isArchiveCredit(artist), let provider = post.providerKey, let reference = post.archiveCreatorReference {
+            if store.commitArchiveCreatorSearch(provider: provider, reference: reference, label: artistLabel(artist)) {
+                dismiss()
+                Task { await store.refresh(immersive: store.activeTab == 1) }
+            }
+            return
+        }
         if let provider = post.providerKey { store.selectedProvider = provider }
         // Rule34 indexes the literal artist tag, not an artist: pseudo-tag.
         store.includeTag(artist)
@@ -588,14 +620,21 @@ struct PostTagsView: View {
         store.setExclusions(Array(Set(store.exclusions + [key])).sorted())
         Task { await store.refresh(immersive: store.activeTab == 1) }
     }
-    private func copyTag(_ tag: String) {
-        // Copy the original provider tag, including underscores or artist:
-        // prefixes, so it can be pasted into another search unchanged.
+    private func copyTag(_ tag: String, displayLabel: String? = nil) {
+        // Copy the original provider search value, not its friendly label.
         UIPasteboard.general.string = tag
-        copiedTag = tag
+        let label = displayLabel ?? tag
+        copiedTag = label
         Task {
             try? await Task.sleep(for: .seconds(2))
-            if copiedTag == tag { copiedTag = nil }
+            if copiedTag == label { copiedTag = nil }
+        }
+    }
+    private func copyArtist(_ artist: String) {
+        if isArchiveCredit(artist), let reference = post.archiveCreatorReference {
+            copyTag(reference, displayLabel: artistLabel(artist))
+        } else {
+            copyTag(artist)
         }
     }
     @ViewBuilder private var copyConfirmation: some View {
@@ -612,26 +651,26 @@ struct PostTagsView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                if !creditedArtists.isEmpty {
+                if !displayedArtists.isEmpty {
                     VStack(alignment: .leading, spacing: 9) {
                         Label("Credited artists", systemImage: "paintbrush.pointed.fill")
                             .font(.headline).foregroundStyle(AppTheme.accent)
                         Text("Artist credits come from the provider or its tag index, not an image-based guess.")
                             .font(.caption2).foregroundStyle(AppTheme.secondaryLabel)
-                        ForEach(creditedArtists, id: \.self) { artist in
+                        ForEach(displayedArtists, id: \.self) { artist in
                             Menu {
-                                Button { copyTag(artist) } label: { Label("Copy tag", systemImage: "doc.on.doc") }
+                                Button { copyArtist(artist) } label: { Label("Copy tag", systemImage: "doc.on.doc") }
                                 Button { searchArtist(artist) } label: { Label("Search this artist", systemImage: "magnifyingglass") }
                                 Button { store.preferArtist(artist, from: post) } label: { Label("More from this artist", systemImage: "heart") }
                                 Button(role: .destructive) { blockArtist(artist) } label: { Label("Block this artist", systemImage: "nosign") }
                             } label: {
-                                Label(artist.replacingOccurrences(of: "_", with: " "), systemImage: "paintbrush")
+                                Label(artistLabel(artist), systemImage: "paintbrush")
                                     .font(.subheadline.weight(.semibold))
                                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                                     .padding(.horizontal, 12)
                                     .background(AppTheme.accent.opacity(0.16), in: Capsule())
                             }
-                            .accessibilityLabel("Artist \(artist)")
+                            .accessibilityLabel("Artist \(artistLabel(artist))")
                         }
                     }
                     .padding(14)
@@ -703,6 +742,13 @@ struct PostTagsView: View {
                 .task(id: post.stableID) {
                     let taxonomy = await store.visual.metadataTaxonomy()
                     creditedArtists = ArtistAttribution.credited(in: post, taxonomy: taxonomy)
+                }
+                .task(id: post.stableID) {
+                    archiveArtistLabel = nil
+                    guard let provider = post.providerKey, let reference = post.archiveCreatorReference else { return }
+                    let label = await store.api.archiveCreatorLabel(provider: provider, reference: reference)
+                    guard !Task.isCancelled else { return }
+                    archiveArtistLabel = label
                 }
         }.tint(AppTheme.accent)
     }

@@ -61,6 +61,9 @@ struct NativeSearchBar: View {
             .task(id: "pornhub-categories-" + store.selectedProvider.rawValue) { await loadPornhubCategories() }
             .task(id: "\(suggestionKey)|\(suggestionRetry)") { await updateSuggestions() }
             .task(id: suggestionKey) { await updateVideoSuggestions() }
+            .task(id: "\(store.selectedProvider.rawValue)|\(form.archiveCreatorReference ?? "")") {
+                await resolveArchiveCreatorLabel()
+            }
     }
 
     private var searchForm: some View {
@@ -71,7 +74,8 @@ struct NativeSearchBar: View {
             if isArchive, let reference = form.archiveCreatorReference {
                 HStack(spacing: 10) {
                     Image(systemName: "person.crop.circle.fill")
-                    Text(form.archiveCreatorLabel ?? reference).font(.subheadline.weight(.semibold))
+                    Text(form.archiveCreatorLabel == reference ? ArchiveCreator.fallbackLabel(reference: reference) : (form.archiveCreatorLabel ?? ArchiveCreator.fallbackLabel(reference: reference)))
+                        .font(.subheadline.weight(.semibold))
                     Spacer()
                     Button {
                         form.archiveCreatorReference = nil; form.archiveCreatorLabel = nil
@@ -189,7 +193,7 @@ struct NativeSearchBar: View {
            let reference = parsed.included.first, NativeProviderAPI.archiveCreatorRoute(reference) != nil {
             if form.archiveCreatorReference != reference {
                 form.archiveCreatorReference = reference
-                form.archiveCreatorLabel = reference
+                form.archiveCreatorLabel = nil
             }
             form.text = QueryParser.formatted(ParsedQuery(included: [], excluded: parsed.excluded))
         }
@@ -202,6 +206,18 @@ struct NativeSearchBar: View {
                 included: draft.included.filter { !$0.hasPrefix("niche:") },
                 excluded: draft.excluded))
         }
+    }
+
+    private func resolveArchiveCreatorLabel() async {
+        let provider = store.selectedProvider
+        guard provider.isArchive, let reference = form.archiveCreatorReference else { return }
+        let fallback = ArchiveCreator.fallbackLabel(reference: reference)
+        if let label = form.archiveCreatorLabel, !label.isEmpty, label != reference, label != fallback { return }
+        form.archiveCreatorLabel = fallback
+        guard let label = await store.api.archiveCreatorLabel(provider: provider, reference: reference),
+              !Task.isCancelled, store.selectedProvider == provider,
+              form.archiveCreatorReference == reference else { return }
+        form.archiveCreatorLabel = label
     }
 
     private func persistSearchDraft() {
@@ -554,8 +570,8 @@ struct NativeSearchBar: View {
         }
         form.sourceQuery = query
         form.sourceSort = form.sort
-        store.searchDrafts[tab] = form
         store.commitSearch(query: query, sort: form.sort)
+        store.searchDrafts[tab] = form
         dismiss()
         Task { await store.refresh(immersive: immersive, trainSearch: true) }
     }

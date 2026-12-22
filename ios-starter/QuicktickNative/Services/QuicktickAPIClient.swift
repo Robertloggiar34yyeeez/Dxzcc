@@ -12,6 +12,22 @@ struct ArchiveCreator: Codable, Sendable {
     let id: String
     let favorites: Int
     var reference: String { "creator:\(service):\(id)" }
+    var displayLabel: String { "\(name) · \(service)" }
+
+    static func label(in entries: [ArchiveCreator], reference: String) -> String? {
+        guard NativeProviderAPI.archiveCreatorRoute(reference) != nil else { return nil }
+        return entries.first { $0.reference == reference }.map(\.displayLabel)
+    }
+
+    static func fallbackLabel(reference: String, providedName: String? = nil) -> String {
+        guard let route = NativeProviderAPI.archiveCreatorRoute(reference) else { return "Unknown artist" }
+        let name = providedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !name.isEmpty, name.caseInsensitiveCompare(route.id) != .orderedSame,
+           name.caseInsensitiveCompare(reference) != .orderedSame, name.contains(where: \.isLetter) {
+            return "\(name) · \(route.service)"
+        }
+        return "Unknown artist · \(route.service)"
+    }
 
     static func explicitName(_ query: String) -> String? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -62,7 +78,7 @@ struct ArchiveCreator: Codable, Sendable {
     }
 
     private func prediction(provider: Provider?) -> TagSuggestion {
-        TagSuggestion(value: reference, label: "\(name) · \(service)", count: favorites,
+        TagSuggestion(value: reference, label: displayLabel, count: favorites,
                       avatarURL: provider.flatMap { avatarURL(for: $0) })
     }
 
@@ -737,6 +753,14 @@ actor QuicktickAPIClient {
             try? data.write(to: file, options: .atomic)
         }
         return result
+    }
+
+    /// Display metadata only: no creator-directory work is added to the feed request.
+    func archiveCreatorLabel(provider: Provider, reference: String) async -> String? {
+        guard provider.isArchive, NativeProviderAPI.archiveCreatorRoute(reference) != nil else { return nil }
+        if let label = ArchiveCreator.label(in: cachedCreators(for: provider), reference: reference) { return label }
+        guard let entries = try? await creators(for: provider), !Task.isCancelled else { return nil }
+        return ArchiveCreator.label(in: entries, reference: reference)
     }
 
     func prefetchArchiveCreators(for provider: Provider) async {

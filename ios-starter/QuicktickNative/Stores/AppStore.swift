@@ -1473,6 +1473,21 @@ final class AppStore: ObservableObject {
             persistLocal()
     }
 
+    @discardableResult
+    func commitArchiveCreatorSearch(provider: Provider, reference: String, label: String?) -> Bool {
+        guard provider.isArchive, NativeProviderAPI.archiveCreatorRoute(reference) != nil else { return false }
+        let excluded = QueryParser.parse(queryText).excluded
+        selectedProvider = provider
+        let query = QueryParser.formatted(ParsedQuery(included: [reference], excluded: excluded))
+        commitSearch(query: query, sort: feedSort)
+        // Set the matching draft after commitSearch invalidates the old one.
+        searchDrafts[activeTab] = SearchDraft(
+            text: QueryParser.formatted(ParsedQuery(included: [], excluded: excluded)),
+            archiveCreatorReference: reference, archiveCreatorLabel: label,
+            sort: feedSort, provider: provider, sourceQuery: query, sourceSort: feedSort)
+        return true
+    }
+
     func includeTag(_ tag: String) {
         let parsed = QueryParser.parse(queryText)
         let normal = selectedProvider == .rule34 ? tag : tag.replacingOccurrences(of: "_", with: " ")

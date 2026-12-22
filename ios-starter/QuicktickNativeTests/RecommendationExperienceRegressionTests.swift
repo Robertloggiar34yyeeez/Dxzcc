@@ -3,6 +3,28 @@ import XCTest
 @testable import QuicktickNative
 
 final class RecommendationExperienceRegressionTests: XCTestCase {
+    @MainActor func testArchiveArtistSearchRestoresFriendlyLabelAndExactReference() {
+        let store = makeIsolatedAppStore()
+        store.selectedProvider = .pawchive
+        store.commitSearch(query: "portrait -watermark", sort: "recent")
+        let reference = "creator:fanbox:42"
+        XCTAssertTrue(store.commitArchiveCreatorSearch(provider: .pawchive, reference: reference,
+                                                        label: "Fixture Artist · fanbox"))
+        let parsed = QueryParser.parse(store.queryText)
+        XCTAssertEqual(parsed.included, [reference])
+        XCTAssertEqual(parsed.excluded, ["watermark"])
+        XCTAssertEqual(store.feedSort, "recent")
+        let draft = store.searchDrafts[store.activeTab]
+        XCTAssertEqual(draft?.archiveCreatorReference, reference)
+        XCTAssertEqual(draft?.archiveCreatorLabel, "Fixture Artist · fanbox")
+        XCTAssertTrue(draft?.matches(provider: .pawchive, query: store.queryText, sort: store.feedSort) == true)
+        XCTAssertFalse(store.commitArchiveCreatorSearch(provider: .pawchive,
+                                                         reference: "creator:fanbox:../wrong", label: nil))
+        XCTAssertEqual(QueryParser.parse(store.queryText).included, [reference])
+        store.commitSearch(query: "", sort: "recommended")
+        XCTAssertNil(store.searchDrafts[store.activeTab])
+    }
+
     @MainActor func testAppliedSearchChangesInvalidateOnlyActiveDraft() {
         let store = makeIsolatedAppStore()
         store.searchDrafts[store.activeTab] = SearchDraft()
