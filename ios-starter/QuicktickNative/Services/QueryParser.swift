@@ -337,4 +337,12 @@ struct SearchDraft: Sendable {
     var redgifsNiche: String? = nil
     // Do not reuse a tag-based draft after switching to a keyword provider.
     var provider: Provider? = nil
+    // A draft is editable UI state based on one applied search. Changes made
+    // outside the sheet must take precedence when it is opened again.
+    var sourceQuery: String? = nil
+    var sourceSort: String? = nil
+
+    func matches(provider: Provider, query: String, sort: String) -> Bool {
+        self.provider == provider && sourceQuery == query && sourceSort == sort
+    }
 }

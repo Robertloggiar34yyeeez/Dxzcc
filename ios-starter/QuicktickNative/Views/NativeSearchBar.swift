@@ -173,7 +173,8 @@ struct NativeSearchBar: View {
             pornhubFilters.includedCategory = String(selectedCategory.dropFirst("category:".count))
         }
         pornhubFilters = pornhubFilters.normalized
-        if let saved = store.searchDrafts[tab], saved.provider == store.selectedProvider {
+        if let saved = store.searchDrafts[tab],
+           saved.matches(provider: store.selectedProvider, query: store.queryText, sort: store.feedSort) {
             form = saved
         } else {
             form = SearchDraft(text: store.selectedProvider == .rule34 ? "" : plainQuery,
@@ -181,6 +182,8 @@ struct NativeSearchBar: View {
                                filters: split.filters, pornhub: pornhubFilters, sort: store.feedSort,
                                provider: store.selectedProvider)
         }
+        form.sourceQuery = store.queryText
+        form.sourceSort = store.feedSort
         if isArchive, parsed.included.count == 1,
            let reference = parsed.included.first, NativeProviderAPI.archiveCreatorRoute(reference) != nil {
             if form.archiveCreatorReference != reference {
@@ -548,6 +551,8 @@ struct NativeSearchBar: View {
         } else {
             query = form.text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        form.sourceQuery = query
+        form.sourceSort = form.sort
         store.searchDrafts[tab] = form
         store.commitSearch(query: query, sort: form.sort)
         dismiss()
