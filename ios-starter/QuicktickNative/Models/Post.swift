@@ -17,11 +17,12 @@ enum TopicDisplayIdentity {
     }
 }
 
-/// Metadata only: opaque attachments are opened through the original post.
+/// Playable attachments retain their selected file URL; opaque files remain metadata only.
 struct PostAttachmentSummary: Codable, Identifiable, Hashable, Sendable {
     let id: String
     let name: String
     let kind: String
+    var mediaURL: String? = nil
 }
 
 struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
@@ -61,6 +62,37 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
         providerKey == .erome && mediaUrl.isEmpty && isImmersiveMedia
     }
     var isAudio: Bool { type.lowercased() == "audio" }
+
+    /// The stable attachment key includes the provider, creator, source post
+    /// and file index. Grouping by post ID alone can mix different creators.
+    static func attachmentGroup(for key: String) -> String? {
+        let parts = key.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 5, let provider = Provider.identify(String(parts[0])),
+              provider.isArchive, parts.allSatisfy({ !$0.isEmpty }),
+              Int(parts[4]) != nil else { return nil }
+        return parts.dropLast().joined(separator: ":")
+    }
+
+    var attachmentGroup: String? { Self.attachmentGroup(for: stableID) }
+
+    func audioAttachment(_ attachment: PostAttachmentSummary) -> Post? {
+        guard attachment.kind.lowercased() == "audio", attachment.id != stableID,
+              let group = attachmentGroup, Self.attachmentGroup(for: attachment.id) == group else { return nil }
+        let offline = URL(string: mediaUrl)?.isFileURL == true
+        let address = attachment.mediaURL ?? ""
+        if offline {
+            guard let url = URL(string: address), url.isFileURL,
+                  FileManager.default.fileExists(atPath: url.path) else { return nil }
+        } else if !address.isEmpty {
+            guard let url = URL(string: address), url.scheme == "https" else { return nil }
+        }
+        var result = Post(key: attachment.id, id: id, provider: provider, tags: tags,
+                          mediaUrl: address, pageUrl: offline ? "" : pageUrl, type: "audio")
+        result.caption = attachment.name
+        result.creator = creator
+        result.category = category
+        return result
+    }
 
     /// The existing caption field carries the source's real title. Rule34 is
     /// intentionally title-free; other providers show an honest fallback when

@@ -53,8 +53,10 @@ enum HomePaginationPolicy {
 
 private struct HomeAttachmentDisclosure: View {
     let attachments: [PostAttachmentSummary]
+    let post: Post
     let original: URL
     let reveal: (String) -> Bool
+    @EnvironmentObject private var store: AppStore
     @State private var expanded = false
     @Environment(\.openURL) private var openURL
 
@@ -62,22 +64,37 @@ private struct HomeAttachmentDisclosure: View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(attachments) { attachment in
-                    Button {
-                        if !reveal(attachment.id) { openURL(original) }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: attachment.kind == "audio" ? "music.note" : "doc")
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(attachment.name).lineLimit(2)
-                                Text(attachment.kind.uppercased()).font(.caption).foregroundStyle(AppTheme.secondaryLabel)
-                            }
-                            Spacer()
-                            Image(systemName: "arrow.up.right")
+                    if attachment.kind.lowercased() == "audio" {
+                        if let audio = post.audioAttachment(attachment) {
+                            // Older cached summaries have no URL. A loaded sibling
+                            // preserves the exact file; otherwise resolve by its key.
+                            let sibling = audio.mediaUrl.isEmpty
+                                ? store.posts.first(where: { $0.stableID == audio.stableID && $0.isAudio })
+                                : nil
+                            AudioAttachmentRow(audio: store.audio, post: sibling ?? audio,
+                                               name: attachment.name, manager: store.downloads)
+                        } else {
+                            Label("Audio unavailable", systemImage: "exclamationmark.circle")
+                                .font(.caption).foregroundStyle(AppTheme.secondaryLabel)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
+                    } else {
+                        Button {
+                            if !reveal(attachment.id) { openURL(original) }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "doc")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(attachment.name).lineLimit(2)
+                                    Text(attachment.kind.uppercased()).font(.caption).foregroundStyle(AppTheme.secondaryLabel)
+                                }
+                                Spacer()
+                                Image(systemName: "arrow.up.right")
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
                 Link("Open original post", destination: original)
                     .font(.caption)
@@ -409,7 +426,7 @@ struct HomeFeedView: View {
                         if let attachments = post.attachmentSummaries, !attachments.isEmpty,
                            NativeProviderAPI.archivePostRoute(post) != nil,
                            let original = URL(string: post.pageUrl) {
-                            HomeAttachmentDisclosure(attachments: attachments, original: original) { id in
+                            HomeAttachmentDisclosure(attachments: attachments, post: post, original: original) { id in
                                 guard store.posts.contains(where: { $0.stableID == id }) else { return false }
                                 proxy.scrollTo(id, anchor: .center)
                                 return true

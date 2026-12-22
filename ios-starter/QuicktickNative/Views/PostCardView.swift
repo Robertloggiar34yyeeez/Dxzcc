@@ -591,7 +591,7 @@ struct PostCardView: View {
 
 /// Keep media cards independent of per-byte transfer progress. The button
 /// only needs state transitions, which the manager publishes separately.
-private struct FeedDownloadControl: View {
+struct FeedDownloadControl: View {
     let manager: DownloadManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let post: Post
@@ -631,6 +631,11 @@ private struct FeedDownloadControl: View {
             else if let record, (record.state == .failed || record.state == .cancelled) { manager.retry(record) }
             else if record?.state != .queued && record?.state != .downloading && record?.state != .complete {
                 manager.download(post)
+                // A mixed-media card's download includes its known audio
+                // siblings as separate files with independent retry/status.
+                for attachment in post.attachmentSummaries ?? [] {
+                    if let audio = post.audioAttachment(attachment) { manager.download(audio) }
+                }
             }
         } label: {
             Group {

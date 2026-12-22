@@ -97,6 +97,7 @@ struct DownloadRecord: Codable, Identifiable, Hashable, Sendable {
             case "jpg", "jpeg", "png", "webp", "heic", "avif", "bmp", "tiff": type = "image"
             case "gif": type = "gif"
             case "mp4", "mov", "m4v", "webm", "m3u8": type = "video"
+            case "mp3", "m4a", "aac", "wav", "aiff", "aif", "caf", "flac", "ogg", "opus": type = "audio"
             default: return nil
             }
         }
@@ -110,6 +111,32 @@ struct DownloadRecord: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+
+/// Assemble the offline feed from completed local files only. A downloaded
+/// cover never creates a fake audio entry or triggers a remote request.
+enum OfflineAttachmentCatalog {
+    static func posts(from records: [DownloadRecord]) -> [String: Post] {
+        var posts: [String: Post] = [:]
+        var audio: [String: [PostAttachmentSummary]] = [:]
+        for record in records {
+            guard let post = record.offlinePost else { continue }
+            posts[record.key] = post
+            if post.isAudio, let group = post.attachmentGroup {
+                let filename = record.remoteURL.flatMap { URL(string: $0)?.lastPathComponent }
+                audio[group, default: []].append(PostAttachmentSummary(id: post.stableID,
+                    name: filename.flatMap { $0.isEmpty ? nil : $0 } ?? record.title,
+                    kind: "audio", mediaURL: post.mediaUrl))
+            }
+        }
+        for key in Array(posts.keys) {
+            guard var post = posts[key], !post.isAudio, let group = post.attachmentGroup,
+                  let siblings = audio[group], !siblings.isEmpty else { continue }
+            post.attachmentSummaries = siblings.sorted { $0.id < $1.id }
+            posts[key] = post
+        }
+        return posts
+    }
+}
 
 /// Portable, ordered local pages; reject incomplete or escaping manifests.
 enum MangaDownload {

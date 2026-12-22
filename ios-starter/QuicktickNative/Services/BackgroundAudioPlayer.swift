@@ -21,8 +21,8 @@ import SwiftUI
 
     func toggle(_ post: Post) {
         guard post.isAudio else { return }
-        if currentPost?.stableID == post.stableID {
-            isPlaying ? pause() : resume()
+        if currentPost?.stableID == post.stableID, currentPost?.mediaUrl == post.mediaUrl, error == nil {
+            if !isLoading { isPlaying ? pause() : resume() }
             return
         }
         stop()
@@ -44,7 +44,8 @@ import SwiftUI
     }
 
     private func start(_ post: Post, address: String) {
-        guard let url = URL(string: address), url.isFileURL || url.scheme == "https" else {
+        guard let url = URL(string: address), url.isFileURL || url.scheme == "https",
+              !url.isFileURL || FileManager.default.fileExists(atPath: url.path) else {
             isLoading = false; error = "Audio file is not accessible."; return
         }
         do {
@@ -77,7 +78,11 @@ import SwiftUI
                 }
             }
             resume()
-        } catch { self.error = error.localizedDescription; stop(clearError: false) }
+        } catch {
+            stop(clearError: false)
+            currentPost = post
+            self.error = error.localizedDescription
+        }
     }
 
     func resume() { player?.play(); isPlaying = player != nil; updateNowPlaying() }
@@ -146,6 +151,44 @@ struct AudioPostPlayButton: View {
         .buttonStyle(.plain)
         .accessibilityLabel(active && audio.isPlaying ? "Pause audio" : "Play audio")
         .accessibilityIdentifier("audio-play-\(post.stableID)")
+    }
+}
+
+/// An actual audio attachment is a native playback action, never a web link.
+struct AudioAttachmentRow: View {
+    @ObservedObject var audio: BackgroundAudioPlayer
+    let post: Post
+    let name: String
+    var manager: DownloadManager? = nil
+
+    private var active: Bool { audio.currentPost?.stableID == post.stableID && audio.isPlaying }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button {
+                let local = manager?.records.first(where: { $0.key == post.stableID })?.offlinePost
+                audio.toggle(local?.isAudio == true ? (local ?? post) : post)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "music.note")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name).lineLimit(2)
+                        Text("AUDIO").font(.caption).foregroundStyle(AppTheme.secondaryLabel)
+                    }
+                    Spacer()
+                    Image(systemName: active ? "pause.fill" : "play.fill")
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(active ? "Pause audio: \(name)" : "Play audio: \(name)")
+            .accessibilityIdentifier("attachment-audio-\(post.stableID)")
+            if let manager {
+                FeedDownloadControl(manager: manager, post: post)
+                    .frame(width: 50)
+            }
+        }
     }
 }
 

@@ -418,6 +418,7 @@ private final class RateLimitProtocol: URLProtocol, @unchecked Sendable {
 final class NativeProviderAPITests: XCTestCase {
     func testPawchiveKeywordBrowseDoesNotFetchCreatorDirectory() async throws {
         let (api, session) = client(); defer { session.invalidateAndCancel() }
+        NativeProviderProtocol.log.reset()
         _ = try await api.posts(provider: .pawchive, query: QueryParser.parse("cosplay"), page: 1)
         XCTAssertFalse(NativeProviderProtocol.log.snapshot().contains { $0.url?.path.contains("creators") == true })
         XCTAssertTrue(NativeProviderProtocol.log.snapshot().contains { $0.url?.path == "/api/v1/posts" })
@@ -889,6 +890,10 @@ final class NativeProviderAPITests: XCTestCase {
             let sound = try XCTUnwrap(page.items.first(where: { $0.isAudio }))
             XCTAssertTrue(sound.mediaUrl.hasSuffix("/ab/sound.mp3"))
             XCTAssertTrue(sound.cardPreviewURL.isEmpty)
+            let cover = try XCTUnwrap(page.items.first(where: { $0.type == "image" }))
+            let attachment = try XCTUnwrap(cover.attachmentSummaries?.first(where: { $0.kind == "audio" }))
+            XCTAssertEqual(attachment.id, sound.stableID)
+            XCTAssertEqual(cover.audioAttachment(attachment)?.mediaUrl, sound.mediaUrl)
             let resolved = try await api.resolveMedia(page.items[1])
             XCTAssertTrue(resolved.mediaUrl.hasSuffix("/ab/ef.mp4"))
             let comments = try await api.comments(page.items[0])
