@@ -109,7 +109,7 @@ enum TasteConcepts {
         return (characters.sorted(), found.sorted(), evidence)
     }
     static func profileKey(_ post: Post) -> String {
-        (post.providerKey?.rawValue ?? post.provider.lowercased()) + "|" + (VisualDomain.classify(post)?.rawValue ?? "uncertain")
+        (post.providerKey?.rawValue ?? post.provider.lowercased()) + "|" + (post.isAudio ? "audio" : (VisualDomain.classify(post)?.rawValue ?? "uncertain"))
     }
     static func dimensions(_ features: VisualFeatures) -> [String: Double] {
         var result = features.attributes
@@ -373,3 +373,4 @@ struct ContextTasteProfile: Codable, Sendable, Equatable {
         }
     }
 }
+

@@ -626,8 +626,12 @@ actor QuicktickAPIClient {
                     // Plain keyword searches fall back to titles when the
                     // creator index is unavailable or the name isn't unique.
                     let directory: [ArchiveCreator]
-                    if explicit != nil { directory = try await self.creators(for: provider) }
-                    else { directory = (try? await self.creators(for: provider)) ?? [] }
+                    if explicit != nil || (query.included.count == 1 && name.contains(" ")) { directory = try await self.creators(for: provider) }
+                    else {
+                        // Keyword browsing must not wait for a multi-megabyte creator index.
+                        // Use the warm index; explicit artist searches still await the directory.
+                        directory = await self.cachedCreators(for: provider)
+                    }
                     if let reference = ArchiveCreator.exactReference(in: directory, query: name) {
                         resolved.included = [reference]
                     } else if explicit != nil {
@@ -698,6 +702,10 @@ actor QuicktickAPIClient {
         guard session === URLSession.shared else { return nil }
         return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("quicktick-\(provider.rawValue)-creators-v1.json")
+    }
+
+    private func cachedCreators(for provider: Provider) -> [ArchiveCreator] {
+        archiveCreators[provider]?.entries ?? []
     }
 
     private func creators(for provider: Provider) async throws -> [ArchiveCreator] {
@@ -824,4 +832,5 @@ actor QuicktickAPIClient {
         return try await request(path: "/api/sync", method: "POST", jsonBody: body)
     }
 }
+
 

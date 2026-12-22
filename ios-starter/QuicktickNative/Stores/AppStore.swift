@@ -174,7 +174,7 @@ final class AppStore: ObservableObject {
             }
         }
     } }
-    @Published var queryText = "" { didSet { if oldValue != queryText && !committingSearch { invalidateFeed() } } }
+    @Published var queryText = "" { didSet { if oldValue != queryText { searchDrafts.removeValue(forKey: activeTab); if !committingSearch { invalidateFeed() } } } }
     @Published var feedSort = "recommended" { didSet { if oldValue != feedSort && !committingSearch { invalidateFeed() } } }
     @Published private(set) var feedRevision = UUID()
     @Published var favorites: [String: Post] = [:] {
@@ -2018,4 +2018,5 @@ private extension Array where Element == String {
         return filter { seen.insert($0.lowercased()).inserted }
     }
 }
+
 

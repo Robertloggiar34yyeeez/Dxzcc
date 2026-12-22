@@ -11,6 +11,9 @@ import SwiftUI
     @Published private(set) var elapsed = 0.0
     @Published private(set) var duration = 0.0
     @Published private(set) var error: String?
+    @Published private(set) var isLoading = false
+    private var preparation: Task<Void, Never>?
+    private var statusObservation: NSKeyValueObservation?
     @Published var volume: Float = 1 { didSet { player?.volume = volume } }
     private var player: AVPlayer?
     private var observer: Any?
@@ -23,11 +26,26 @@ import SwiftUI
             return
         }
         stop()
-        guard let url = URL(string: post.mediaUrl),
-              url.isFileURL || url.scheme?.lowercased() == "https",
-              !url.isFileURL || FileManager.default.fileExists(atPath: url.path) else {
-            error = "Audio file is not accessible."
-            return
+        currentPost = post
+        isLoading = true
+        preparation = Task { [weak self] in
+            do {
+                let media = URL(string: post.mediaUrl)?.isFileURL == true
+                    ? ResolvedMedia(mediaUrl: post.mediaUrl, type: post.type)
+                    : try await QuicktickAPIClient().resolveMedia(post)
+                guard !Task.isCancelled, let self else { return }
+                self.start(post, address: media.mediaUrl)
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.isLoading = false
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func start(_ post: Post, address: String) {
+        guard let url = URL(string: address), url.isFileURL || url.scheme == "https" else {
+            isLoading = false; error = "Audio file is not accessible."; return
         }
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
@@ -37,6 +55,15 @@ import SwiftUI
             player.volume = volume
             player.automaticallyWaitsToMinimizeStalling = true
             self.player = player
+            isLoading = false
+            statusObservation = player.currentItem?.observe(\.status, options: [.new]) { [weak self] item, _ in
+                let failed = item.status == .failed
+                let message = item.error?.localizedDescription
+                Task { @MainActor [weak self] in
+                    guard self?.currentPost?.stableID == post.stableID else { return }
+                    if failed { self?.error = message ?? "Audio playback failed."; self?.isPlaying = false }
+                }
+            }
             currentPost = post
             error = nil
             observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
@@ -63,6 +90,7 @@ import SwiftUI
         elapsed = target; updateNowPlaying()
     }
     func stop(clearError: Bool = true) {
+        preparation?.cancel(); preparation = nil; statusObservation = nil; isLoading = false
         if let observer, let player { player.removeTimeObserver(observer) }
         observer = nil
         player?.pause(); player = nil
@@ -153,6 +181,13 @@ struct BackgroundAudioMiniPlayer: View {
                         .accessibilityLabel("Close audio player")
                 }
                 .buttonStyle(.plain)
+                if audio.isLoading { ProgressView("Loading audio…").font(.caption) }
+                if let error = audio.error {
+                    HStack {
+                        Text(error).font(.caption).lineLimit(2)
+                        Button("Retry") { audio.stop(); audio.toggle(post) }
+                    }
+                }
                 if volumeVisible {
                     Slider(value: Binding(get: { Double(audio.volume) },
                                           set: { audio.volume = Float($0) }), in: 0...1)
@@ -172,3 +207,4 @@ struct BackgroundAudioMiniPlayer: View {
         }
     }
 }
+

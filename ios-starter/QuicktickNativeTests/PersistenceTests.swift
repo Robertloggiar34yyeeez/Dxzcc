@@ -2,6 +2,49 @@ import XCTest
 @testable import QuicktickNative
 
 final class PersistenceTests: XCTestCase {
+    func testMangaDownloadCompletesOnlyWithAllLocalPages() async throws {
+        let fixtures = try await UITestMediaFactory.shared.posts(sort: "recommended")
+        let page = try XCTUnwrap(fixtures.first { $0.type == "image" }.flatMap { URL(string: $0.mediaUrl) })
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let finished = expectation(description: "All manga pages saved")
+        let manager = await MainActor.run {
+            let manager = DownloadManager(resolver: MediaResolver(api: QuicktickAPIClient()), directory: directory,
+                loadMangaPages: { id in XCTAssertEqual(id, "123"); return [page, page] })
+            manager.onCompleted = { _ in finished.fulfill() }
+            manager.download(Post(key: "nhentai:123", id: "123", provider: "nhentai", type: "manga"))
+            return manager
+        }
+        await fulfillment(of: [finished], timeout: 10)
+        try await MainActor.run {
+            let record = try XCTUnwrap(manager.records.first)
+            XCTAssertEqual(record.state, .complete)
+            let local = try XCTUnwrap(record.offlinePost.flatMap { URL(string: $0.mediaUrl) })
+            XCTAssertEqual(try MangaDownload.pages(at: local).count, 2)
+            let restored = DownloadManager(resolver: MediaResolver(api: QuicktickAPIClient()), directory: directory)
+            XCTAssertEqual(restored.records.first?.offlinePost?.type, "manga")
+        }
+    }
+    func testOfflineMangaPreservesPageOrderAndRejectsMissingPages() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let names = ["0001.image", "0002.image"]
+        for name in names { try Data([1]).write(to: folder.appendingPathComponent(name)) }
+        let manifest = folder.appendingPathComponent("pages.json")
+        try JSONEncoder().encode(names).write(to: manifest)
+        XCTAssertEqual(try MangaDownload.pages(at: folder).map(\.lastPathComponent), names)
+        var record = DownloadRecord(key: "nhentai:123", provider: "nhentai", postID: "123", title: "Book",
+            tags: [], thumbnailRemoteURL: "", localMediaPath: folder.path, kind: .file, state: .complete,
+            progress: 1, createdAt: .now)
+        record.mediaType = "manga"
+        XCTAssertEqual(record.offlinePost?.type, "manga")
+        try FileManager.default.removeItem(at: folder.appendingPathComponent(names[1]))
+        XCTAssertThrowsError(try MangaDownload.pages(at: folder))
+        XCTAssertNil(record.offlinePost)
+        try JSONEncoder().encode(["../outside.image"]).write(to: manifest)
+        XCTAssertThrowsError(try MangaDownload.pages(at: folder))
+    }
     @MainActor func testExportOnlyUsesExistingLocalFiles() throws {
         let local = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
         defer { try? FileManager.default.removeItem(at: local) }
@@ -568,4 +611,5 @@ final class PersistenceTests: XCTestCase {
                        nextHome.appendingPathComponent("Library/com.apple.assets/clip.movpkg").path)
     }
 }
+
 

@@ -3,6 +3,19 @@ import XCTest
 @testable import QuicktickNative
 
 final class RecommendationExperienceRegressionTests: XCTestCase {
+    @MainActor func testAppliedSearchChangesInvalidateOnlyActiveDraft() {
+        let store = makeIsolatedAppStore()
+        store.searchDrafts[store.activeTab] = SearchDraft()
+        let other = store.activeTab == 0 ? 1 : 0
+        store.searchDrafts[other] = SearchDraft()
+        store.commitSearch(query: "portrait", sort: "recommended")
+        XCTAssertNil(store.searchDrafts[store.activeTab])
+        XCTAssertNotNil(store.searchDrafts[other])
+        store.searchDrafts[store.activeTab] = SearchDraft()
+        store.commitSearch(query: "", sort: "recommended")
+        XCTAssertNil(store.searchDrafts[store.activeTab])
+        XCTAssertEqual(store.queryText, "")
+    }
     @MainActor func testRetiredHavenSelectionMigratesToHanime() {
         let store = makeIsolatedAppStore()
         store.selectedProvider = .hhaven
@@ -282,3 +295,4 @@ final class RecommendationExperienceRegressionTests: XCTestCase {
         XCTAssertNil(store.selectedTopicTerm)
     }
 }
+

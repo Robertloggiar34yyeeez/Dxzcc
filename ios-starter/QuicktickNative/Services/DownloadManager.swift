@@ -50,6 +50,8 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
     // the progress samples published while a transfer is active.
     let catalogDidChange = PassthroughSubject<Void, Never>()
     var onCompleted: ((Post) -> Void)?
+    typealias LoadMangaPages = @Sendable (String) async throws -> [URL]
+    private let loadMangaPages: LoadMangaPages
     typealias ResolveSource = @Sendable (Post, Bool, Int) async throws -> ResolvedMedia
     private let resolveSource: ResolveSource
     nonisolated let root: URL
@@ -85,7 +87,8 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
         return AVAssetDownloadURLSession(configuration: config, assetDownloadDelegate: self, delegateQueue: transferDelegateQueue)
     }()
 
-    init(resolver: MediaResolver, directory: URL? = nil, resolveSource: ResolveSource? = nil) {
+    init(resolver: MediaResolver, directory: URL? = nil, loadMangaPages: LoadMangaPages? = nil, resolveSource: ResolveSource? = nil) {
+        self.loadMangaPages = loadMangaPages ?? { try await QuicktickAPIClient().mangaPages(bookID: $0) }
         self.resolveSource = resolveSource ?? { post, refresh, variant in
             try await resolver.resolve(post, refresh: refresh, hanimeVariant: variant)
         }
@@ -216,6 +219,10 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
                 if preparing[key]?.id == preparationID { preparing.removeValue(forKey: key) }
             }
             do {
+                if post.providerKey == .nhentai, post.type == "manga" {
+                    try await saveManga(post, preparationID: preparationID)
+                    return
+                }
                 // Use a supported first-party catalog stream when one is already
                 // advertised. Resolve a fresh source on retry or if the post only
                 // has a poster or watch-page link.
@@ -317,6 +324,38 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
         preparing[key] = Preparation(id: preparationID, work: work)
         upsert(pending)
     }
+    private func saveManga(_ post: Post, preparationID: UUID) async throws {
+        let pages = try await loadMangaPages(post.id)
+        guard !pages.isEmpty, pages.count <= 800 else { throw APIError.invalidResponse }
+        let folder = root.appendingPathComponent(Self.safeName(post.stableID))
+            .appendingPathComponent("book-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var complete = false
+        defer { if !complete { try? FileManager.default.removeItem(at: folder) } }
+        var names: [String] = []
+        var size: Int64 = 0
+        for (index, page) in pages.enumerated() {
+            guard isPreparing(post.stableID, id: preparationID) else { throw CancellationError() }
+            let data = try await MediaImagePipeline.shared.data(url: page)
+            guard CGImageSourceCreateWithData(data as CFData, nil) != nil else { throw APIError.invalidResponse }
+            size += Int64(data.count)
+            guard size <= 1_073_741_824 else { throw APIError.server("This book exceeds the 1 GB download limit.") }
+            let name = String(format: "%04d", index + 1) + ".image"
+            try data.write(to: folder.appendingPathComponent(name), options: .atomic)
+            names.append(name)
+            update(post.stableID) { $0.progress = Double(index + 1) / Double(pages.count) }
+        }
+        guard isPreparing(post.stableID, id: preparationID) else { throw CancellationError() }
+        try JSONEncoder().encode(names).write(to: folder.appendingPathComponent("pages.json"), options: .atomic)
+        update(post.stableID) {
+            $0.localMediaPath = folder.path; $0.mediaType = "manga"
+            $0.thumbnailLocalPath = folder.appendingPathComponent(names[0]).path
+            $0.fileSize = size; $0.state = .complete; $0.progress = 1
+        }
+        complete = true
+        onCompleted?(post)
+    }
+
     private func isPreparing(_ key: String, id: UUID) -> Bool {
         !Task.isCancelled && preparing[key]?.id == id &&
             records.first(where: { $0.key == key })?.state == .queued
@@ -1177,4 +1216,5 @@ actor DownloadSizeReader {
         return size
     }
 }
+
 

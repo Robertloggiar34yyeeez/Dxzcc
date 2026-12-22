@@ -57,6 +57,7 @@ struct NativeSearchBar: View {
             }
             .onAppear(perform: restoreSearchDraft)
             .onDisappear(perform: persistSearchDraft)
+            .onChange(of: store.queryText) { _, _ in loaded = false; restoreSearchDraft() }
             .task(id: "pornhub-categories-" + store.selectedProvider.rawValue) { await loadPornhubCategories() }
             .task(id: "\(suggestionKey)|\(suggestionRetry)") { await updateSuggestions() }
             .task(id: suggestionKey) { await updateVideoSuggestions() }
@@ -688,4 +689,5 @@ private struct RedgifsSearchNichePicker: View {
         }
     }
 }
+
 

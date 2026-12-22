@@ -46,6 +46,13 @@ private final class NativeProviderProtocol: URLProtocol, @unchecked Sendable {
         else if ["coomer.st", "kemono.cr", "pawchive.pw"].contains(host), path == "/api/v1/creators" {
             payload = #"[{"id":"42","service":"fanbox","name":"Fixture Artist","favorited":42},{"id":"51","service":"patreon","name":"Other Creator","favorited":8}]"#
         }
+        else if ["coomer.st", "kemono.cr", "pawchive.pw"].contains(host), path == "/api/v1/fanbox/user/42/post/p200" {
+            let covers = (0..<16).map { ["name": "cover-\($0).jpg", "path": "/ab/cover-\($0).jpg"] }
+            let attachments = covers + [["name": "late.mp4", "path": "/ab/late-clip.mp4"],
+                ["name": "loop.gif", "path": "/ab/late-loop.gif"]]
+            let value: [String: Any] = ["id": "p200", "service": "fanbox", "user": "42", "attachments": attachments]
+            payload = String(decoding: try! JSONSerialization.data(withJSONObject: value), as: UTF8.self)
+        }
         else if ["coomer.st", "kemono.cr", "pawchive.pw"].contains(host),
                 path == "/api/v1/fanbox/user/42/post/p100" {
             let post: [String: Any] = ["id": "p100", "service": "fanbox", "user": "42",
@@ -409,6 +416,12 @@ private final class RateLimitProtocol: URLProtocol, @unchecked Sendable {
 }
 
 final class NativeProviderAPITests: XCTestCase {
+    func testPawchiveKeywordBrowseDoesNotFetchCreatorDirectory() async throws {
+        let (api, session) = client(); defer { session.invalidateAndCancel() }
+        _ = try await api.posts(provider: .pawchive, query: QueryParser.parse("cosplay"), page: 1)
+        XCTAssertFalse(NativeProviderProtocol.log.snapshot().contains { $0.url?.path.contains("creators") == true })
+        XCTAssertTrue(NativeProviderProtocol.log.snapshot().contains { $0.url?.path == "/api/v1/posts" })
+    }
     func testFreeEromeCatalogSearchMediaAndRetry() async throws {
         let (api, session) = client(); defer { session.invalidateAndCancel() }
         NativeProviderProtocol.log.reset()
@@ -1010,7 +1023,7 @@ final class NativeProviderAPITests: XCTestCase {
             XCTAssertTrue(predicted.items.first?.mediaUrl.hasSuffix("/ab/late-clip.mp4") == true)
             let resolved = try await api.resolveMedia(try XCTUnwrap(predicted.items.first))
             XCTAssertEqual(resolved.type, "video")
-            let query = NativeProviderProtocol.log.snapshot().last?.url
+            let query = NativeProviderProtocol.log.snapshot().last(where: { $0.url?.path == "/api/v1/posts" })?.url
                 .flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems
             XCTAssertEqual(query?.first(where: { $0.name == "q" })?.value, "Late Cover Walk")
         }
@@ -2278,4 +2291,5 @@ final class NativeProviderAPITests: XCTestCase {
         XCTAssertEqual(ranked.count, 2)
     }
 }
+
 

@@ -304,7 +304,7 @@ struct PostCardView: View {
                         .font(.system(size: 11, weight: .bold, design: .rounded))
                         .tracking(1.4).foregroundStyle(.white.opacity(0.85))
                     Text("·").foregroundStyle(AppTheme.secondaryLabel)
-                    Text(post.isAudio ? "Audio" : (post.isImmersiveMedia ? "Motion" : "Image"))
+                    Text(post.providerKey == .pawchive ? post.recommendationMediumLabel : (post.isAudio ? "Audio" : (post.isImmersiveMedia ? "Motion" : "Image")))
                         .font(.caption).foregroundStyle(AppTheme.secondaryLabel)
                     Spacer()
                     Button { tags = true } label: {
@@ -335,7 +335,7 @@ struct PostCardView: View {
                     ActionIcon(title: "Like", symbol: store.favorites[post.stableID] == nil ? "heart" : "heart.fill", selected: store.favorites[post.stableID] != nil) { store.toggleFavorite(post) }
                     ActionIcon(title: "Less", symbol: "hand.thumbsdown") { store.less(post) }
                         .accessibilityIdentifier("dislike-\(post.stableID)")
-                    if post.providerKey != .nhentai { FeedDownloadControl(manager: store.downloads, post: post) }
+                    FeedDownloadControl(manager: store.downloads, post: post)
                     ActionIcon(title: "Comments", symbol: "bubble.left") { comments = true }
                     }
                 }
@@ -1115,7 +1115,10 @@ struct MangaReaderView: View {
     private func loadPages() async {
         loading = true; error = nil
         do {
-            let result = try await store.api.mangaPages(bookID: post.id)
+            let result: [URL]
+            if let local = URL(string: post.mediaUrl), local.isFileURL {
+                result = try MangaDownload.pages(at: local)
+            } else { result = try await store.api.mangaPages(bookID: post.id) }
             guard !Task.isCancelled else { return }
             pages = result; index = 0
         } catch {
@@ -1159,4 +1162,5 @@ private struct MangaReaderPage: View {
         }
     }
 }
+
 

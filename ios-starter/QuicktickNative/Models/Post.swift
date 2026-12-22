@@ -39,6 +39,17 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
     var embedUrl: String? = nil
     var attachmentSummaries: [PostAttachmentSummary]? = nil
 
+    var recommendationMediumLabel: String {
+        if isAudio { return "Audio" }
+        switch VisualDomain.classify(self) {
+        case .anime: return "Drawn"
+        case .threeD: return "3D"
+        case .realLife: return "IRL"
+        case .mixed: return "Mixed"
+        default: return "Unclassified"
+        }
+    }
+
     var isImmersiveMedia: Bool {
         ["video", "gif"].contains(type.lowercased()) ||
             (providerKey == .hhaven && type.lowercased() == "web")
@@ -229,3 +240,4 @@ struct PostPage: Codable, Sendable {
     var items: [Post]
     var hasMore: Bool?
 }
+
