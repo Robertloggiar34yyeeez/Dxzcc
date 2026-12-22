@@ -1084,13 +1084,30 @@ struct HomeFeedView: View {
     private func warmNext(after key: String?) async {
         guard !immersive, store.activeTab == 0, store.isForeground, !store.isStudioPresented, !Task.isCancelled else { return }
         guard let key, let index = store.posts.firstIndex(where: { $0.stableID == key }) else { return }
-        // Home previews are the cheap look-ahead path. Creating/prerolling an
-        // offscreen AVPlayer downloaded multiple videos while the user swiped,
-        // fighting the visible player and the UI compositor for bandwidth.
-        store.players.retain([key])
-        // Decode modest previews before they enter the viewport. Video CDN
-        // resolution remains exclusive to the visible player.
-        for next in store.posts.dropFirst(index + 1).prefix(2) {
+        // Prewarm at most one nearby direct native clip, only once the
+        // visible video is advancing. Don't compete with its first frame.
+        let upcoming = Array(store.posts.dropFirst(index + 1).prefix(2))
+        let candidate = autoplayVideos ? upcoming.first(where: { post in
+            guard post.type.lowercased() == "video", let url = URL(string: post.playbackSource.mediaUrl) else { return false }
+            return VideoStartupPolicy.directNativeFile(url)
+        }) : nil
+        var retained: Set<String> = [key]
+        if let candidate { retained.insert(candidate.stableID) }
+        store.players.retain(retained)
+        if let candidate {
+            for _ in 0..<8 {
+                guard !Task.isCancelled, store.inlinePlaybackID == key, store.activeTab == 0 else { return }
+                if store.players.isActivelyPlaying(key) { break }
+                do { try await Task.sleep(for: .milliseconds(125)) } catch { return }
+            }
+            if store.players.isActivelyPlaying(key),
+               let media = try? await store.resolver.resolve(candidate.playbackSource),
+               let url = media.mediaUrlURL,
+               !Task.isCancelled, store.inlinePlaybackID == key, store.activeTab == 0 {
+                store.players.prewarm(key: candidate.stableID, url: url)
+            }
+        }
+        for next in upcoming {
             guard !Task.isCancelled else { return }
             for candidate in next.previewImageURLs {
                 guard !Task.isCancelled else { return }

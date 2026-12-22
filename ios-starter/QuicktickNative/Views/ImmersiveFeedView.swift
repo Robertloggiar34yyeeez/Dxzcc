@@ -484,11 +484,23 @@ struct ImmersiveFeedView: View {
                         // a frame before the next clip competes for bandwidth.
                         if !offlineMode {
                             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                            // Direct clips should get the first network buffer
+                            // before the next stream starts requesting bytes.
+                            let current = clips[index].playbackSource
+                            if current.type.lowercased() == "video",
+                               let currentURL = URL(string: current.mediaUrl),
+                               VideoStartupPolicy.directNativeFile(currentURL) {
+                                for _ in 0..<8 {
+                                    if await pool.isActivelyPlaying(activeID) { break }
+                                    do { try await Task.sleep(for: .milliseconds(125)) } catch { return }
+                                }
+                                guard await pool.isActivelyPlaying(activeID) else { return }
+                            }
                         }
                         guard !Task.isCancelled else { return }
                         let url: URL?
                         if offlineMode { url = URL(string: post.mediaUrl) }
-                        else { url = try? await resolver.resolve(post).mediaUrlURL }
+                        else { url = try? await resolver.resolve(post.playbackSource).mediaUrlURL }
                         guard !Task.isCancelled, let url else { return }
                         let stillPresenting = await MainActor.run {
                             feedStore.isForeground && !feedStore.isManualVisualScanRunning &&
@@ -1002,17 +1014,18 @@ private struct ImmersiveItemView: View {
                     if seconds.isFinite, length.isFinite, length > 0 {
                         duration = length; progress = min(1, max(0, seconds / length))
                     }
-                    if playing && !scrubbing && (!seconds.isFinite || abs(seconds - lastTime) < 0.05) { stalledSeconds += 1 }
+                    if playing && !scrubbing && introReady && (!seconds.isFinite || abs(seconds - lastTime) < 0.05) { stalledSeconds += 1 }
                     else { stalledSeconds = 0; if player.timeControlStatus == .playing { error = nil } }
                     lastTime = seconds
-                    if stalledSeconds >= 12, !offline,
+                    if stalledSeconds >= VideoStartupPolicy.stallRetrySeconds(firstFrame: ready), !offline,
+                       PlayerPool.shouldRefreshRemoteFailure(PlayerPool.httpFailureStatus(player.currentItem)),
                        automaticProviderRetry < (post.providerKey == .hanime ? 2 : 1) {
                         automaticProviderRetry += 1
                         store.players.release(post.stableID)
                         self.player = nil; ready = false; mediaRetry += 1
                         break
                     }
-                    if stalledSeconds >= 20 { error = "Playback is not advancing. Retry media or swipe to another clip." }
+                    if stalledSeconds >= 16 { error = "Playback is not advancing. Retry media or swipe to another clip." }
                 }
                 sampleExposure()
                 if watched > reportedWatch {
@@ -1115,7 +1128,7 @@ private struct ImmersiveItemView: View {
                 // Reuse the already-resolved, already-warmed AVPlayer URL.
                 url = prepared
             } else {
-                let resolved = try await store.resolver.resolve(post,
+                let resolved = try await store.resolver.resolve(mediaRetry == 0 ? post.playbackSource : post,
                     refresh: mediaRetry > 0, hanimeVariant: min(2, mediaRetry))
                 guard let remote = URL(string: resolved.mediaUrl) else { throw URLError(.badURL) }
                 url = remote

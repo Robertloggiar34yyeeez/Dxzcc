@@ -2,6 +2,30 @@ import XCTest
 @testable import QuicktickNative
 
 final class PersistenceTests: XCTestCase {
+    func testVideoAudioMixPreservesPiPMuteAndRestoresVolume() {
+        XCTAssertEqual(VideoAudioMix.feedScale(audioPlaying: true, floatingVideo: false, muteFeed: false), 0.25)
+        XCTAssertEqual(VideoAudioMix.feedScale(audioPlaying: false, floatingVideo: false, muteFeed: false), 1)
+        XCTAssertEqual(VideoAudioMix.feedScale(audioPlaying: true, floatingVideo: true, muteFeed: true), 0)
+        XCTAssertEqual(VideoAudioMix.feedScale(audioPlaying: true, floatingVideo: true, muteFeed: false), 0.15)
+        XCTAssertEqual(VideoAudioMix.floatingScale(audioPlaying: true), 0.25)
+        XCTAssertEqual(VideoAudioMix.floatingScale(audioPlaying: false), 1)
+    }
+
+    func testNativeVideoPlaybackAlternativeDoesNotReplaceOriginal() throws {
+        var video = Post(key: "fixture:1", id: "1", provider: "fixture",
+                         mediaUrl: "https://example.test/original.webm", type: "video")
+        video.nativeVideoURL = "https://example.test/sample.mp4"
+        XCTAssertEqual(video.playbackSource.mediaUrl, video.nativeVideoURL)
+        XCTAssertTrue(VideoStartupPolicy.directNativeFile(try XCTUnwrap(URL(string: video.playbackSource.mediaUrl))))
+        XCTAssertEqual(video.mediaUrl, "https://example.test/original.webm")
+        let restored = try JSONDecoder().decode(Post.self, from: JSONEncoder().encode(video))
+        XCTAssertEqual(restored.playbackSource.mediaUrl, video.nativeVideoURL)
+        video.nativeVideoURL = "https://example.test/poster.jpg"
+        XCTAssertEqual(video.playbackSource.mediaUrl, video.mediaUrl)
+        XCTAssertFalse(VideoStartupPolicy.directNativeFile(try XCTUnwrap(URL(string: video.mediaUrl))))
+        XCTAssertEqual(VideoStartupPolicy.stallRetrySeconds(firstFrame: false), 8)
+    }
+
     func testMixedPostAudioAttachmentUsesSelectedFileAndOfflineCatalog() throws {
         let coverKey = "pawchive:fanbox:42:book:0"
         let audioKey = "pawchive:fanbox:42:book:1"
@@ -12,6 +36,9 @@ final class PersistenceTests: XCTestCase {
                          pageUrl: "https://pawchive.pw/fanbox/user/42/post/book", type: "image")
         let attachment = PostAttachmentSummary(id: audioKey, name: "fixture.wav", kind: "audio", mediaURL: address)
         let selected = try XCTUnwrap(cover.audioAttachment(attachment))
+        var preview = cover
+        preview.attachmentSummaries = [attachment]
+        XCTAssertEqual(preview.primaryAudioAttachment?.stableID, audioKey)
         XCTAssertEqual(selected.stableID, audioKey)
         XCTAssertEqual(selected.mediaUrl, address)
         XCTAssertEqual(selected.pageUrl, cover.pageUrl)
@@ -42,6 +69,7 @@ final class PersistenceTests: XCTestCase {
         let summaries = try XCTUnwrap(offlineCover.attachmentSummaries)
         XCTAssertEqual(summaries.map(\.id), [audioKey])
         let saved = try XCTUnwrap(offlineCover.audioAttachment(try XCTUnwrap(summaries.first)))
+        XCTAssertEqual(offlineCover.primaryAudioAttachment?.mediaUrl, audioFile.absoluteString)
         XCTAssertEqual(saved.mediaUrl, audioFile.absoluteString)
         XCTAssertEqual(saved.pageUrl, "")
         XCTAssertTrue(saved.isAudio)

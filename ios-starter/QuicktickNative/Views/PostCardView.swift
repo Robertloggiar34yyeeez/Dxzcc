@@ -349,7 +349,9 @@ struct PostCardView: View {
 
     @ViewBuilder private var media: some View {
         Group {
-            if post.isAudio {
+            if post.isAudio, !post.previewImageURLs.isEmpty {
+                PosterView(post: post) { _ in }
+            } else if post.isAudio {
                 ZStack {
                     AppTheme.gradient.opacity(0.20)
                     VStack(spacing: 10) {
@@ -397,7 +399,7 @@ struct PostCardView: View {
         .allowsHitTesting(false)
         .overlay {
             if post.isAudio {
-                Button { store.audio.toggle(post) } label: {
+                Button { store.audio.togglePreferred(post, downloads: offline ? nil : store.downloads) } label: {
                     Color.clear.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -468,9 +470,17 @@ struct PostCardView: View {
                 .accessibilityIdentifier("pip-\(post.stableID)")
             }
         }
+        .overlay(alignment: .center) {
+            if !post.isAudio, let attachedAudio = post.primaryAudioAttachment {
+                AudioPostPlayButton(audio: store.audio, post: attachedAudio,
+                                    manager: offline ? nil : store.downloads, labeled: true)
+                    .accessibilityIdentifier("preview-audio-\(post.stableID)")
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
             if post.isAudio {
-                AudioPostPlayButton(audio: store.audio, post: post)
+                AudioPostPlayButton(audio: store.audio, post: post,
+                                    manager: offline ? nil : store.downloads, labeled: !post.previewImageURLs.isEmpty)
                     .padding(10)
             } else if post.isImmersiveMedia {
                 Button {
@@ -532,7 +542,9 @@ struct PostCardView: View {
             if offline {
                 guard let local = URL(string: post.mediaUrl), local.isFileURL, FileManager.default.fileExists(atPath: local.path) else { throw APIError.server("Downloaded file is missing.") }
                 resolved = ResolvedMedia(mediaUrl: post.mediaUrl, type: post.type)
-            } else { resolved = try await store.resolver.resolve(post,
+            } else if mediaStreamRetry == 0, let prepared = store.players.preparedURL(for: post.stableID) {
+                resolved = ResolvedMedia(mediaUrl: prepared.absoluteString, type: post.type)
+            } else { resolved = try await store.resolver.resolve(mediaStreamRetry == 0 ? post.playbackSource : post,
                 refresh: mediaStreamRetry > 0,
                 hanimeVariant: post.providerKey == .hanime ? min(2, mediaStreamRetry) : 0) }
             guard !Task.isCancelled, store.inlinePlaybackID == post.stableID, store.activeTab == playbackTab, store.isForeground, let url = URL(string: resolved.mediaUrl) else { return }
@@ -562,8 +574,26 @@ struct PostCardView: View {
             }
             player = p; preparing = false
             if store.pausedPlaybackID != post.stableID, store.activeTab == 0 { store.recordImpression(post) }
+            var lastTime = p.currentTime().seconds
+            var stalledSeconds = 0
             while !Task.isCancelled, store.inlinePlaybackID == post.stableID, store.activeTab == playbackTab, store.isForeground {
                 do { try await Task.sleep(for: .seconds(1)) } catch { break }
+                let seconds = p.currentTime().seconds
+                if store.pausedPlaybackID != post.stableID, introReady,
+                   p.currentItem?.status != .failed, (!seconds.isFinite || abs(seconds - lastTime) < 0.05) {
+                    stalledSeconds += 1
+                } else { stalledSeconds = 0 }
+                lastTime = seconds
+                // A stream can hang without ever transitioning to .failed.
+                // Retry a bounded number of times, never on a denial/rate limit.
+                if stalledSeconds >= VideoStartupPolicy.stallRetrySeconds(firstFrame: ready), !offline,
+                   mediaStreamRetry < (post.providerKey == .hanime ? 2 : 1),
+                   PlayerPool.shouldRefreshRemoteFailure(PlayerPool.httpFailureStatus(p.currentItem)) {
+                    store.players.release(post.stableID)
+                    player = nil; ready = false; playbackError = nil; mediaStreamRetry += 1
+                    return
+                }
+                if stalledSeconds >= 16 { playbackError = "Video is not advancing. Tap Retry to reload."; return }
                 if p.timeControlStatus == .playing, store.activeTab == 0 {
                     watchSeconds += 1
                     let length = p.currentItem?.duration.seconds ?? 0

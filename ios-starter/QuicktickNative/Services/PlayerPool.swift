@@ -2,6 +2,22 @@ import Foundation
 import AVFoundation
 import Combine
 
+enum VideoAudioMix {
+    static let narrationVideoScale: Float = 0.25
+    static func feedScale(audioPlaying: Bool, floatingVideo: Bool, muteFeed: Bool) -> Float {
+        let pipScale: Float = floatingVideo ? (muteFeed ? 0 : 0.15) : 1
+        return min(pipScale, audioPlaying ? narrationVideoScale : 1)
+    }
+    static func floatingScale(audioPlaying: Bool) -> Float { audioPlaying ? narrationVideoScale : 1 }
+}
+
+enum VideoStartupPolicy {
+    static func directNativeFile(_ url: URL) -> Bool {
+        !url.isFileURL && url.scheme == "https" && ["mp4", "m4v", "mov"].contains(url.pathExtension.lowercased())
+    }
+    static func stallRetrySeconds(firstFrame: Bool) -> Int { firstFrame ? 12 : 8 }
+}
+
 enum VideoIntroPolicy {
     static let hanimeSettingKey = "quicktick-skip-hanime-intros-v1"
     static let hanimeStartSecondsKey = "quicktick-hanime-start-seconds-v1"
@@ -121,6 +137,9 @@ final class PlayerPool: ObservableObject {
     }
 
     func isPreparing(_ key: String) -> Bool { warming.contains(key) }
+    func isActivelyPlaying(_ key: String) -> Bool {
+        activeKey == key && players[key]?.timeControlStatus == .playing
+    }
     func preparedURL(for key: String) -> URL? {
         guard let player = players[key], player.status != .failed,
               player.currentItem?.status != .failed else { return nil }
@@ -226,7 +245,10 @@ final class PlayerPool: ObservableObject {
             scheduleIntroSkip(key: key, provider: provider, player: p,
                               autoplay: autoplay, onIntroReady: onIntroReady)
         } else {
-            if autoplay { p.play() } else { p.pause() }
+            if autoplay {
+                if VideoStartupPolicy.directNativeFile(url) { p.playImmediately(atRate: 1) }
+                else { p.play() }
+            } else { p.pause() }
             onIntroReady?()
         }
         return p

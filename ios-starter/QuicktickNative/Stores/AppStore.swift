@@ -160,7 +160,9 @@ final class AppStore: ObservableObject {
         updatePiPAudioMix()
     }
     private func updatePiPAudioMix() {
-        players.feedVolumeScale = pipPlayer == nil ? 1 : (pipMuteFeed ? 0 : 0.15)
+        players.feedVolumeScale = VideoAudioMix.feedScale(audioPlaying: audio.isPlaying,
+            floatingVideo: pipPlayer != nil, muteFeed: pipMuteFeed)
+        pipPlayer?.volume = VideoAudioMix.floatingScale(audioPlaying: audio.isPlaying)
     }
     // The Home stack is unmounted when another tab is opened. Remember the
     // visible media across that gap while its geometry preferences reappear.
@@ -311,6 +313,11 @@ final class AppStore: ObservableObject {
         self.feedPreviewPersistence = FeedPreviewPersistence(directory: localStorage.url.deletingLastPathComponent())
         self.api = api
         if let saved = localStorage.loadSelectedProvider() { selectedProvider = saved }
+        audio.onPlayingChanged = { [weak self] _ in self?.updatePiPAudioMix() }
+        audio.shouldDeactivateSession = { [weak self] in
+            guard let self else { return true }
+            return self.players.activeKey == nil && self.pipPlayer == nil
+        }
         players.onPlaybackStart = { [weak self] in
             self?.idleTask?.cancel()
             self?.stopActiveLearning(); self?.startActiveLearning()

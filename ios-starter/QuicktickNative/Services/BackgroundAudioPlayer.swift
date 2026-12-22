@@ -7,17 +7,28 @@ import SwiftUI
 /// iOS backgrounds the app. A single shared instance owns the current track.
 @MainActor final class BackgroundAudioPlayer: ObservableObject {
     @Published private(set) var currentPost: Post?
-    @Published private(set) var isPlaying = false
+    @Published private(set) var isPlaying = false {
+        didSet { if oldValue != isPlaying { onPlayingChanged?(isPlaying) } }
+    }
+    var onPlayingChanged: ((Bool) -> Void)?
+    var shouldDeactivateSession: (() -> Bool)?
     @Published private(set) var elapsed = 0.0
     @Published private(set) var duration = 0.0
     @Published private(set) var error: String?
     @Published private(set) var isLoading = false
     private var preparation: Task<Void, Never>?
     private var statusObservation: NSKeyValueObservation?
+    private var endObservation: NSObjectProtocol?
+    private var playbackGeneration = UUID()
     @Published var volume: Float = 1 { didSet { player?.volume = volume } }
     private var player: AVPlayer?
     private var observer: Any?
     private var remoteInstalled = false
+
+    func togglePreferred(_ post: Post, downloads: DownloadManager?) {
+        let local = downloads?.records.first(where: { $0.key == post.stableID })?.offlinePost
+        toggle(local?.isAudio == true ? (local ?? post) : post)
+    }
 
     func toggle(_ post: Post) {
         guard post.isAudio else { return }
@@ -25,7 +36,7 @@ import SwiftUI
             if !isLoading { isPlaying ? pause() : resume() }
             return
         }
-        stop()
+        stop(deactivateSession: false)
         currentPost = post
         isLoading = true
         preparation = Task { [weak self] in
@@ -49,28 +60,43 @@ import SwiftUI
             isLoading = false; error = "Audio file is not accessible."; return
         }
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-            try AVAudioSession.sharedInstance().setActive(true)
+            let session = AVAudioSession.sharedInstance()
+            if session.category != .playback || session.mode != .default {
+                try session.setCategory(.playback, mode: .default)
+            }
+            try session.setActive(true)
             installRemoteCommands()
             let player = AVPlayer(url: url)
             player.volume = volume
             player.automaticallyWaitsToMinimizeStalling = true
             self.player = player
             isLoading = false
-            statusObservation = player.currentItem?.observe(\.status, options: [.new]) { [weak self] item, _ in
+            let generation = playbackGeneration
+            statusObservation = player.currentItem?.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
                 let failed = item.status == .failed
                 let message = item.error?.localizedDescription
                 Task { @MainActor [weak self] in
-                    guard self?.currentPost?.stableID == post.stableID else { return }
-                    if failed { self?.error = message ?? "Audio playback failed."; self?.isPlaying = false }
+                    guard self?.playbackGeneration == generation else { return }
+                    if failed {
+                        self?.error = message ?? "Audio playback failed."
+                        self?.pause()
+                    }
                 }
             }
+            endObservation = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime,
+                object: player.currentItem, queue: .main) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.playbackGeneration == generation else { return }
+                        self.pause()
+                        self.seek(to: 0)
+                    }
+                }
             currentPost = post
             error = nil
             observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
                                                        queue: .main) { [weak self] time in
                 Task { @MainActor [weak self] in
-                    guard let self, let current = self.player else { return }
+                    guard let self, self.playbackGeneration == generation, let current = self.player else { return }
                     if time.seconds.isFinite { self.elapsed = max(0, time.seconds) }
                     let length = current.currentItem?.duration.seconds ?? 0
                     if length.isFinite && length > 0 { self.duration = length }
@@ -94,15 +120,21 @@ import SwiftUI
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
         elapsed = target; updateNowPlaying()
     }
-    func stop(clearError: Bool = true) {
+    func stop(clearError: Bool = true, deactivateSession: Bool = true) {
+        let hadPlayer = player != nil
+        playbackGeneration = UUID()
         preparation?.cancel(); preparation = nil; statusObservation = nil; isLoading = false
+        if let endObservation { NotificationCenter.default.removeObserver(endObservation) }
+        endObservation = nil
         if let observer, let player { player.removeTimeObserver(observer) }
         observer = nil
         player?.pause(); player = nil
         currentPost = nil; isPlaying = false; elapsed = 0; duration = 0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         if clearError { error = nil }
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        if deactivateSession, hadPlayer, (shouldDeactivateSession?() ?? true) {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
     private func installRemoteCommands() {
         guard !remoteInstalled else { return }
@@ -139,14 +171,28 @@ import SwiftUI
 struct AudioPostPlayButton: View {
     @ObservedObject var audio: BackgroundAudioPlayer
     let post: Post
+    var manager: DownloadManager? = nil
+    var labeled = false
     private var active: Bool { audio.currentPost?.stableID == post.stableID }
+    private var playing: Bool { active && audio.isPlaying }
+    private var loading: Bool { active && audio.isLoading }
     var body: some View {
-        Button { audio.toggle(post) } label: {
-            Image(systemName: active && audio.isPlaying ? "pause.fill" : "play.fill")
-                .font(.system(size: 18, weight: .bold))
-                .frame(width: 50, height: 50)
-                .foregroundStyle(.white)
-                .background(AppTheme.accent, in: Circle())
+        Button { audio.togglePreferred(post, downloads: manager) } label: {
+            if labeled {
+                Label(loading ? "Loading audio…" : playing ? "Pause audio" : "Play audio",
+                      systemImage: playing ? "pause.fill" : "play.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .frame(minHeight: 50)
+                    .background(.black.opacity(0.82), in: Capsule())
+            } else {
+                Image(systemName: playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: 18, weight: .bold))
+                    .frame(width: 50, height: 50)
+                    .foregroundStyle(.white)
+                    .background(AppTheme.accent, in: Circle())
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(active && audio.isPlaying ? "Pause audio" : "Play audio")
@@ -166,8 +212,7 @@ struct AudioAttachmentRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Button {
-                let local = manager?.records.first(where: { $0.key == post.stableID })?.offlinePost
-                audio.toggle(local?.isAudio == true ? (local ?? post) : post)
+                audio.togglePreferred(post, downloads: manager)
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "music.note")

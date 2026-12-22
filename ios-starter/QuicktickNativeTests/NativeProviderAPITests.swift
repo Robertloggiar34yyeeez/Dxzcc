@@ -249,8 +249,13 @@ private final class NativeProviderProtocol: URLProtocol, @unchecked Sendable {
         }
         else if host == "api.rule34.xxx", path == "/autocomplete.php" { payload = #"[{"value":"engineering","label":"engineering (12)","count":12}]"# }
         else if host == "api.rule34.xxx" {
-            let comments = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "s" && $0.value == "comment" } == true
-            payload = comments ? #"<comments><comment id="7" creator="Fixture" body="A &amp; B" /></comments>"# : #"[{"id":1,"score":9,"rating":"s","tags":"engineering car","width":1920,"height":1080,"file_url":"https://media.rule34.xxx/clip.mp4","preview_url":"https://media.rule34.xxx/clip.jpg"}]"#
+            let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let comments = fields.contains { $0.name == "s" && $0.value == "comment" }
+            if fields.contains(where: { $0.name == "tags" && ($0.value?.contains("native_container_fixture") == true) }) {
+                payload = #"[{"id":93,"rating":"s","tags":"native_container_fixture","file_url":"https://media.rule34.xxx/original.webm","sample_url":"https://media.rule34.xxx/sample.mp4","preview_url":"https://media.rule34.xxx/poster.jpg"}]"#
+            } else {
+                payload = comments ? #"<comments><comment id="7" creator="Fixture" body="A &amp; B" /></comments>"# : #"[{"id":1,"score":9,"rating":"s","tags":"engineering car","width":1920,"height":1080,"file_url":"https://media.rule34.xxx/clip.mp4","preview_url":"https://media.rule34.xxx/clip.jpg"}]"#
+            }
         } else if host == "www.eporner.com", path.contains("/embed/") { payload = #"<html><script>var hash='00112233445566778899aabbccddeeff';</script></html>"# }
         else if host == "www.eporner.com", path.contains("/xhr/video/") { payload = #"{"sources":{"mp4":{"360p":{"src":"https://cdn.eporner.com/small.mp4"},"1080p":{"src":"https://cdn.eporner.com/full.mp4"}}}}"# }
         else if host == "www.eporner.com" {
@@ -2074,6 +2079,18 @@ final class NativeProviderAPITests: XCTestCase {
         XCTAssertNil(pick.preferredPreview(in: [wrong, unknown, blocked, video]))
         XCTAssertGreaterThan(Set(StarterTastePick.characters.map(\.context)).count, 20)
         XCTAssertEqual(Set(StarterTastePick.characters.map(\.id)).count, StarterTastePick.characters.count)
+    }
+
+    func testAdvertisedNativeVideoAlternativePreservesOriginal() async throws {
+        let (api, session) = client(); defer { session.invalidateAndCancel() }
+        let page = try await api.posts(provider: .rule34,
+            query: QueryParser.parse("native_container_fixture"), page: 1)
+        let video = try XCTUnwrap(page.items.first)
+        XCTAssertEqual(video.mediaUrl, "https://media.rule34.xxx/original.webm")
+        XCTAssertEqual(video.playbackSource.mediaUrl, "https://media.rule34.xxx/sample.mp4")
+        XCTAssertEqual(video.previewUrl, "https://media.rule34.xxx/poster.jpg")
+        let original = try await api.resolveMedia(video)
+        XCTAssertEqual(original.mediaUrl, video.mediaUrl)
     }
 
     func testRule34BatchIsSmallAndStillIncludesNextPageMetadata() async throws {

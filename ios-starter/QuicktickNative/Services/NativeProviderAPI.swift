@@ -506,14 +506,22 @@ enum NativeProviderAPI {
         let raw = result.posts
         let total = result.total
         let posts = raw.compactMap { row -> Post? in
-            let id = text(row["id"]), rawMedia = text(row["file_url"] ?? row["sample_url"] ?? row["preview_url"])
-            guard !id.isEmpty, let media = mediaURL(rawMedia, provider: .rule34) else { return nil }
+            let id = text(row["id"])
+            let candidates = [row["file_url"], row["sample_url"], row["preview_url"]]
+                .compactMap { mediaURL(text($0), provider: .rule34) }
+            guard !id.isEmpty, let media = candidates.first else { return nil }
             var post = Post(key: "rule34:\(id)", id: id, provider: "Rule34", score: number(row["score"]),
                             tags: text(row["tags"]).split(whereSeparator: \.isWhitespace).map(String.init), mediaUrl: media.absoluteString,
                             previewUrl: mediaURL(text(row["sample_url"]), provider: .rule34).flatMap { type($0.absoluteString) == "image" ? $0.absoluteString : nil }
                                 ?? mediaURL(text(row["preview_url"]), provider: .rule34)?.absoluteString ?? "",
                             thumbUrl: mediaURL(text(row["preview_url"]), provider: .rule34)?.absoluteString ?? "",
                             pageUrl: "https://rule34.xxx/index.php?page=post&s=view&id=\(id)", type: type(media.absoluteString))
+            // Use an advertised native container instead of WebM only
+            // when one really exists. Keep the original file unchanged.
+            if media.pathExtension.lowercased() == "webm",
+               let compatible = candidates.dropFirst().first(where: { ["mp4", "m4v", "mov"].contains($0.pathExtension.lowercased()) }) {
+                post.nativeVideoURL = compatible.absoluteString
+            }
             let rating = text(row["rating"]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             post.contentRating = rating.isEmpty ? nil : rating
             let width = number(row["width"]), height = number(row["height"])
