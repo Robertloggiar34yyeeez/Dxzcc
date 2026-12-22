@@ -3,6 +3,33 @@ import AVFoundation
 @testable import QuicktickNative
 
 final class QueryParserTests: XCTestCase {
+    func testReturningToUnfilteredFeedRejectsPreviousSearchDraft() {
+        var draft = SearchDraft(text: "landscape", sort: "popular", provider: .rule34)
+        draft.sourceQuery = "landscape"
+        draft.sourceSort = "popular"
+        XCTAssertFalse(draft.matches(provider: .rule34, query: "", sort: "recommended"))
+        XCTAssertFalse(draft.matches(provider: .rule34, query: "", sort: "popular"))
+    }
+
+    func testPostTagChangesRejectPreviousDraft() {
+        var draft = SearchDraft(provider: .rule34)
+        draft.sourceQuery = ""
+        draft.sourceSort = "recommended"
+        XCTAssertFalse(draft.matches(provider: .rule34, query: "landscape", sort: "recommended"))
+        draft.sourceQuery = "landscape"
+        XCTAssertFalse(draft.matches(provider: .rule34, query: "landscape -watermark", sort: "recommended"))
+    }
+
+    func testUnchangedAppliedSearchPreservesUnsubmittedDraftEdits() {
+        var draft = SearchDraft(text: "unsubmitted edits", provider: .rule34)
+        draft.sourceQuery = "landscape"
+        draft.sourceSort = "recommended"
+        XCTAssertTrue(draft.matches(provider: .rule34, query: "landscape", sort: "recommended"))
+        XCTAssertFalse(draft.matches(provider: .rule34, query: "landscape", sort: "popular"))
+        XCTAssertFalse(draft.matches(provider: .eporner, query: "landscape", sort: "recommended"))
+        XCTAssertFalse(SearchDraft(provider: .rule34).matches(provider: .rule34, query: "", sort: "recommended"))
+    }
+
     func testPositiveAndNegativeTerms() {
         XCTAssertEqual(QueryParser.parse("tag1 tag2 -excluded"), ParsedQuery(included: ["tag1","tag2"], excluded: ["excluded"]))
     }
