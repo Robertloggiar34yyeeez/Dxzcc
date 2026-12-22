@@ -2,6 +2,34 @@ import Foundation
 import AVFoundation
 import Combine
 
+enum VideoAudioMix {
+    static let narrationVideoScale: Float = 0.25
+    static func feedScale(audioPlaying: Bool, floatingVideo: Bool, muteFeed: Bool) -> Float {
+        let pipScale: Float = floatingVideo ? (muteFeed ? 0 : 0.15) : 1
+        return min(pipScale, audioPlaying ? narrationVideoScale : 1)
+    }
+    static func floatingScale(audioPlaying: Bool) -> Float { audioPlaying ? narrationVideoScale : 1 }
+}
+
+enum VideoStartupPolicy {
+    static func directNativeFile(_ url: URL) -> Bool {
+        !url.isFileURL && url.scheme == "https" && ["mp4", "m4v", "mov"].contains(url.pathExtension.lowercased())
+    }
+    static func stallRetrySeconds(firstFrame: Bool) -> Int { firstFrame ? 12 : 8 }
+
+    static func forwardBufferDuration(_ url: URL) -> TimeInterval {
+        url.isFileURL ? 0 : (directNativeFile(url) ? 3 : 1.5)
+    }
+
+    static func shouldResumePaused(requested: Bool, ownsPlayer: Bool, paused: Bool,
+                                   ready: Bool, position: Double, duration: Double) -> Bool {
+        guard requested, ownsPlayer, paused, ready, position.isFinite, position >= 0 else { return false }
+        // End-of-item looping is owned by the view, not by stall recovery.
+        if duration.isFinite, duration > 0, position >= duration - 0.1 { return false }
+        return true
+    }
+}
+
 enum VideoIntroPolicy {
     static let hanimeSettingKey = "quicktick-skip-hanime-intros-v1"
     static let hanimeStartSecondsKey = "quicktick-hanime-start-seconds-v1"
@@ -121,6 +149,29 @@ final class PlayerPool: ObservableObject {
     }
 
     func isPreparing(_ key: String) -> Bool { warming.contains(key) }
+    func isActivelyPlaying(_ key: String) -> Bool {
+        activeKey == key && players[key]?.timeControlStatus == .playing
+    }
+    func ownsPlayback(key: String, owner: String, player: AVPlayer) -> Bool {
+        activeKey == key && activeOwner == owner && players[key] === player
+    }
+
+    /// The layer's first frame does not mean the stream is advancing. Reassert
+    /// playback once when an owned, requested player unexpectedly becomes
+    /// paused, while preserving manual pauses, end-of-item, and source errors.
+    @discardableResult
+    func resumeUnexpectedPause(key: String, owner: String, player: AVPlayer, requested: Bool) -> Bool {
+        guard let item = player.currentItem, let url = urls[key],
+              Self.shouldRefreshRemoteFailure(Self.httpFailureStatus(item)),
+              VideoStartupPolicy.shouldResumePaused(requested: requested,
+                  ownsPlayer: ownsPlayback(key: key, owner: owner, player: player),
+                  paused: player.timeControlStatus == .paused,
+                  ready: item.status == .readyToPlay && player.status != .failed,
+                  position: player.currentTime().seconds, duration: item.duration.seconds) else { return false }
+        player.automaticallyWaitsToMinimizeStalling = !url.isFileURL
+        player.play()
+        return true
+    }
     func preparedURL(for key: String) -> URL? {
         guard let player = players[key], player.status != .failed,
               player.currentItem?.status != .failed else { return nil }
@@ -209,7 +260,9 @@ final class PlayerPool: ObservableObject {
         p.automaticallyWaitsToMinimizeStalling = !url.isFileURL
         // Favor first frame latency for swipe-through playback. Longer
         // buffering remains AVFoundation's responsibility after startup.
-        p.currentItem?.preferredForwardBufferDuration = url.isFileURL ? 0 : 1.5
+        // A small but real buffer is more useful than one frame followed
+        // by a freeze. Keep automatic network waiting enabled.
+        p.currentItem?.preferredForwardBufferDuration = VideoStartupPolicy.forwardBufferDuration(url)
         activeKey = key; activeOwner = owner; p.isMuted = muted
         p.volume = feedVolumeScale
         let provider = String(key.split(separator: ":", maxSplits: 1).first ?? "")
@@ -355,10 +408,19 @@ final class PlayerPool: ObservableObject {
     func pause(_ key: String, owner: String? = nil) { guard owner == nil || activeOwner == owner else { return }; introAttempts.removeValue(forKey: key); introObservers.removeValue(forKey: key); players[key]?.pause(); if activeKey == key { activeKey = nil; activeOwner = nil } }
     var count: Int { players.count }
     func prewarm(key: String, url: URL) {
+        // Check before player(for:), which may replace an existing player
+        // when a late prefetch carries a different URL for the active key.
+        guard activeKey != key else { return }
         let p = player(for: key, url: url)
         guard p.rate == 0, activeKey != key, warming.insert(key).inserted else { return }
         let attempt = UUID(); warmAttempts[key] = attempt
         p.isMuted = true
+        if VideoStartupPolicy.directNativeFile(url) {
+            // Prepare the asset/item without disabling automatic waiting
+            // or leaving an in-flight network preroll to race activation.
+            p.currentItem?.preferredForwardBufferDuration = VideoStartupPolicy.forwardBufferDuration(url)
+            return
+        }
         p.currentItem?.preferredForwardBufferDuration = 2
         // Preroll requires the PLAYER to be ready; item readiness can arrive first.
         // Always cross to the main actor before consuming readiness/ownership.
@@ -386,7 +448,8 @@ final class PlayerPool: ObservableObject {
     func release(_ key: String) { introAttempts.removeValue(forKey: key); introObservers.removeValue(forKey: key); introSkipped.remove(key); warmAttempts.removeValue(forKey: key); prerollStarted.remove(key); players[key]?.cancelPendingPrerolls(); if suspendedPlayback?.key == key { suspendedPlayback = nil }; if activeKey == key { activeKey = nil; activeOwner = nil }; warming.remove(key); urls.removeValue(forKey: key); warmObservers.removeValue(forKey: key); players.removeValue(forKey: key)?.pause(); order.removeAll { $0 == key } }
     func releaseAll() { pauseAll(); introAttempts.removeAll(); introObservers.removeAll(); introSkipped.removeAll(); urls.removeAll(); players.removeAll(); order.removeAll() }
     func retain(_ keys: Set<String>) {
-        for key in Array(players.keys) where !keys.contains(key) {
+        // A stale prewarm window must never release the currently owned clip.
+        for key in Array(players.keys) where !keys.contains(key) && key != activeKey {
             warmAttempts.removeValue(forKey: key); prerollStarted.remove(key); players[key]?.cancelPendingPrerolls(); release(key)
         }
     }

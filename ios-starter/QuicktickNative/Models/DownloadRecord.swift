@@ -73,7 +73,7 @@ struct DownloadRecord: Codable, Identifiable, Hashable, Sendable {
     var exportURL: URL? {
         // An HLS package is not an ordinary MP4 file. Never offer it as
         // one in a share sheet, where it may be represented by artwork.
-        if needsStandaloneVideoValidation || kind == .hlsPackage { return nil }
+        if needsStandaloneVideoValidation || kind == .hlsPackage || mediaType == "manga" { return nil }
         guard !isHanimePosterOnly,
               state == .complete, let path = localMediaPath,
               FileManager.default.fileExists(atPath: path) else { return nil }
@@ -86,13 +86,18 @@ struct DownloadRecord: Codable, Identifiable, Hashable, Sendable {
               FileManager.default.fileExists(atPath: path) else { return nil }
         let media = URL(fileURLWithPath: path)
         let type: String
-        if kind == .hlsPackage { type = "video" }
-        else if let mediaType, ["image", "video", "gif"].contains(mediaType.lowercased()) { type = mediaType.lowercased() }
+        if mediaType == "manga" {
+            guard (try? MangaDownload.pages(at: media)) != nil else { return nil }
+            type = "manga"
+        }
+        else if kind == .hlsPackage { type = "video" }
+        else if let mediaType, ["image", "video", "gif", "audio"].contains(mediaType.lowercased()) { type = mediaType.lowercased() }
         else {
             switch media.pathExtension.lowercased() {
             case "jpg", "jpeg", "png", "webp", "heic", "avif", "bmp", "tiff": type = "image"
             case "gif": type = "gif"
             case "mp4", "mov", "m4v", "webm", "m3u8": type = "video"
+            case "mp3", "m4a", "aac", "wav", "aiff", "aif", "caf", "flac", "ogg", "opus": type = "audio"
             default: return nil
             }
         }
@@ -103,5 +108,47 @@ struct DownloadRecord: Codable, Identifiable, Hashable, Sendable {
         post.width = mediaWidth
         post.height = mediaHeight
         return post
+    }
+}
+
+
+/// Assemble the offline feed from completed local files only. A downloaded
+/// cover never creates a fake audio entry or triggers a remote request.
+enum OfflineAttachmentCatalog {
+    static func posts(from records: [DownloadRecord]) -> [String: Post] {
+        var posts: [String: Post] = [:]
+        var audio: [String: [PostAttachmentSummary]] = [:]
+        for record in records {
+            guard let post = record.offlinePost else { continue }
+            posts[record.key] = post
+            if post.isAudio, let group = post.attachmentGroup {
+                let filename = record.remoteURL.flatMap { URL(string: $0)?.lastPathComponent }
+                audio[group, default: []].append(PostAttachmentSummary(id: post.stableID,
+                    name: filename.flatMap { $0.isEmpty ? nil : $0 } ?? record.title,
+                    kind: "audio", mediaURL: post.mediaUrl))
+            }
+        }
+        for key in Array(posts.keys) {
+            guard var post = posts[key], !post.isAudio, let group = post.attachmentGroup,
+                  let siblings = audio[group], !siblings.isEmpty else { continue }
+            post.attachmentSummaries = siblings.sorted { $0.id < $1.id }
+            posts[key] = post
+        }
+        return posts
+    }
+}
+
+/// Portable, ordered local pages; reject incomplete or escaping manifests.
+enum MangaDownload {
+    static func pages(at folder: URL) throws -> [URL] {
+        guard folder.isFileURL else { throw APIError.invalidResponse }
+        let names = try JSONDecoder().decode([String].self, from: Data(contentsOf: folder.appendingPathComponent("pages.json")))
+        guard !names.isEmpty, names.count <= 800, Set(names).count == names.count else { throw APIError.invalidResponse }
+        return try names.map { name in
+            guard !name.isEmpty, !name.contains("/"), !name.contains("\\"), name != ".", name != ".." else { throw APIError.invalidResponse }
+            let page = folder.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: page.path) else { throw APIError.invalidResponse }
+            return page
+        }
     }
 }

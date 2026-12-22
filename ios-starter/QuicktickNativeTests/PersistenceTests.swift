@@ -2,6 +2,125 @@ import XCTest
 @testable import QuicktickNative
 
 final class PersistenceTests: XCTestCase {
+    func testVideoAudioMixPreservesPiPMuteAndRestoresVolume() {
+        XCTAssertEqual(VideoAudioMix.feedScale(audioPlaying: true, floatingVideo: false, muteFeed: false), 0.25)
+        XCTAssertEqual(VideoAudioMix.feedScale(audioPlaying: false, floatingVideo: false, muteFeed: false), 1)
+        XCTAssertEqual(VideoAudioMix.feedScale(audioPlaying: true, floatingVideo: true, muteFeed: true), 0)
+        XCTAssertEqual(VideoAudioMix.feedScale(audioPlaying: true, floatingVideo: true, muteFeed: false), 0.15)
+        XCTAssertEqual(VideoAudioMix.floatingScale(audioPlaying: true), 0.25)
+        XCTAssertEqual(VideoAudioMix.floatingScale(audioPlaying: false), 1)
+    }
+
+    func testNativeVideoPlaybackAlternativeDoesNotReplaceOriginal() throws {
+        var video = Post(key: "fixture:1", id: "1", provider: "fixture",
+                         mediaUrl: "https://example.test/original.webm", type: "video")
+        video.nativeVideoURL = "https://example.test/sample.mp4"
+        XCTAssertEqual(video.playbackSource.mediaUrl, video.nativeVideoURL)
+        XCTAssertTrue(VideoStartupPolicy.directNativeFile(try XCTUnwrap(URL(string: video.playbackSource.mediaUrl))))
+        XCTAssertEqual(video.mediaUrl, "https://example.test/original.webm")
+        let restored = try JSONDecoder().decode(Post.self, from: JSONEncoder().encode(video))
+        XCTAssertEqual(restored.playbackSource.mediaUrl, video.nativeVideoURL)
+        video.nativeVideoURL = "https://example.test/poster.jpg"
+        XCTAssertEqual(video.playbackSource.mediaUrl, video.mediaUrl)
+        XCTAssertFalse(VideoStartupPolicy.directNativeFile(try XCTUnwrap(URL(string: video.mediaUrl))))
+        XCTAssertEqual(VideoStartupPolicy.stallRetrySeconds(firstFrame: false), 8)
+    }
+
+    func testMixedPostAudioAttachmentUsesSelectedFileAndOfflineCatalog() throws {
+        let coverKey = "pawchive:fanbox:42:book:0"
+        let audioKey = "pawchive:fanbox:42:book:1"
+        let otherKey = "pawchive:fanbox:43:book:1"
+        let address = "https://file.pawchive.pw/data/fixture.wav"
+        let cover = Post(key: coverKey, id: "book", provider: "pawchive",
+                         mediaUrl: "https://file.pawchive.pw/data/cover.jpg",
+                         pageUrl: "https://pawchive.pw/fanbox/user/42/post/book", type: "image")
+        let attachment = PostAttachmentSummary(id: audioKey, name: "fixture.wav", kind: "audio", mediaURL: address)
+        let selected = try XCTUnwrap(cover.audioAttachment(attachment))
+        var preview = cover
+        preview.attachmentSummaries = [attachment]
+        XCTAssertEqual(preview.primaryAudioAttachment?.stableID, audioKey)
+        XCTAssertEqual(selected.stableID, audioKey)
+        XCTAssertEqual(selected.mediaUrl, address)
+        XCTAssertEqual(selected.pageUrl, cover.pageUrl)
+        XCTAssertTrue(selected.isAudio)
+        XCTAssertNil(cover.audioAttachment(PostAttachmentSummary(id: otherKey, name: "other.wav", kind: "audio")))
+        // Backward-compatible summaries can still resolve by stable attachment key.
+        let legacy = try JSONDecoder().decode(PostAttachmentSummary.self,
+            from: Data(#"{"id":"pawchive:fanbox:42:book:1","name":"fixture.wav","kind":"audio"}"#.utf8))
+        XCTAssertEqual(cover.audioAttachment(legacy)?.mediaUrl, "")
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let coverFile = folder.appendingPathComponent("cover.jpg")
+        let audioFile = folder.appendingPathComponent("fixture.wav")
+        try Data([1]).write(to: coverFile)
+        try Data([2]).write(to: audioFile)
+        func record(_ key: String, _ path: URL) -> DownloadRecord {
+            DownloadRecord(key: key, provider: "pawchive", postID: "book", title: path.lastPathComponent,
+                tags: [], thumbnailRemoteURL: "", localMediaPath: path.path, kind: .file,
+                state: .complete, progress: 1, createdAt: .now)
+        }
+        let imageRecord = record(coverKey, coverFile)
+        let audioRecord = record(audioKey, audioFile)
+        let otherRecord = record(otherKey, audioFile)
+        let offline = OfflineAttachmentCatalog.posts(from: [imageRecord, audioRecord, otherRecord])
+        let offlineCover = try XCTUnwrap(offline[coverKey])
+        let summaries = try XCTUnwrap(offlineCover.attachmentSummaries)
+        XCTAssertEqual(summaries.map(\.id), [audioKey])
+        let saved = try XCTUnwrap(offlineCover.audioAttachment(try XCTUnwrap(summaries.first)))
+        XCTAssertEqual(offlineCover.primaryAudioAttachment?.mediaUrl, audioFile.absoluteString)
+        XCTAssertEqual(saved.mediaUrl, audioFile.absoluteString)
+        XCTAssertEqual(saved.pageUrl, "")
+        XCTAssertTrue(saved.isAudio)
+        XCTAssertNil(offlineCover.audioAttachment(attachment))
+        try FileManager.default.removeItem(at: audioFile)
+        XCTAssertNil(OfflineAttachmentCatalog.posts(from: [imageRecord, audioRecord])[coverKey]?.attachmentSummaries)
+    }
+
+    func testMangaDownloadCompletesOnlyWithAllLocalPages() async throws {
+        let fixtures = try await UITestMediaFactory.shared.posts(sort: "recommended")
+        let page = try XCTUnwrap(fixtures.first { $0.type == "image" }.flatMap { URL(string: $0.mediaUrl) })
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let finished = expectation(description: "All manga pages saved")
+        let manager = await MainActor.run {
+            let manager = DownloadManager(resolver: MediaResolver(api: QuicktickAPIClient()), directory: directory,
+                loadMangaPages: { id in XCTAssertEqual(id, "123"); return [page, page] })
+            manager.onCompleted = { _ in finished.fulfill() }
+            manager.download(Post(key: "nhentai:123", id: "123", provider: "nhentai", type: "manga"))
+            return manager
+        }
+        await fulfillment(of: [finished], timeout: 10)
+        try await MainActor.run {
+            let record = try XCTUnwrap(manager.records.first)
+            XCTAssertEqual(record.state, .complete)
+            let local = try XCTUnwrap(record.offlinePost.flatMap { URL(string: $0.mediaUrl) })
+            XCTAssertEqual(try MangaDownload.pages(at: local).count, 2)
+            let restored = DownloadManager(resolver: MediaResolver(api: QuicktickAPIClient()), directory: directory)
+            XCTAssertEqual(restored.records.first?.offlinePost?.type, "manga")
+        }
+    }
+    func testOfflineMangaPreservesPageOrderAndRejectsMissingPages() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let names = ["0001.image", "0002.image"]
+        for name in names { try Data([1]).write(to: folder.appendingPathComponent(name)) }
+        let manifest = folder.appendingPathComponent("pages.json")
+        try JSONEncoder().encode(names).write(to: manifest)
+        XCTAssertEqual(try MangaDownload.pages(at: folder).map(\.lastPathComponent), names)
+        var record = DownloadRecord(key: "nhentai:123", provider: "nhentai", postID: "123", title: "Book",
+            tags: [], thumbnailRemoteURL: "", localMediaPath: folder.path, kind: .file, state: .complete,
+            progress: 1, createdAt: .now)
+        record.mediaType = "manga"
+        XCTAssertEqual(record.offlinePost?.type, "manga")
+        try FileManager.default.removeItem(at: folder.appendingPathComponent(names[1]))
+        XCTAssertThrowsError(try MangaDownload.pages(at: folder))
+        XCTAssertNil(record.offlinePost)
+        try JSONEncoder().encode(["../outside.image"]).write(to: manifest)
+        XCTAssertThrowsError(try MangaDownload.pages(at: folder))
+    }
     @MainActor func testExportOnlyUsesExistingLocalFiles() throws {
         let local = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
         defer { try? FileManager.default.removeItem(at: local) }
@@ -223,7 +342,7 @@ final class PersistenceTests: XCTestCase {
         let cancelled = expectation(description: "Initial resolver cancelled")
         let retryStarted = expectation(description: "Replacement preparation")
         let manager = await MainActor.run {
-            DownloadManager(resolver: MediaResolver(api: QuicktickAPIClient()), directory: directory) {
+            DownloadManager(resolver: MediaResolver(api: QuicktickAPIClient()), directory: directory, resolveSource: {
                 post, refresh, _ in
                 XCTAssertTrue(refresh)
                 if post.caption == "Original request" {
@@ -239,7 +358,7 @@ final class PersistenceTests: XCTestCase {
                 }
                 // No network access: any accidental continuation fails locally.
                 throw URLError(.badURL)
-            }
+            })
         }
         await MainActor.run {
             var post = Post(key: "hanime:fixture", id: "fixture", provider: "Hanime", type: "video")
@@ -266,7 +385,7 @@ final class PersistenceTests: XCTestCase {
         let retried = expectation(description: "Retry received the saved attachment")
         let address = "https://file.pawchive.pw/data/ab/clip.mp4"
         let manager = await MainActor.run {
-            DownloadManager(resolver: MediaResolver(api: QuicktickAPIClient()), directory: directory) {
+            DownloadManager(resolver: MediaResolver(api: QuicktickAPIClient()), directory: directory, resolveSource: {
                 post, refresh, _ in
                 XCTAssertEqual(post.providerKey, .pawchive)
                 XCTAssertEqual(post.mediaUrl, address)
@@ -275,7 +394,7 @@ final class PersistenceTests: XCTestCase {
                 retried.fulfill()
                 // Stop before any transfer; this test exercises the retry handoff.
                 throw URLError(.badURL)
-            }
+            })
         }
         await MainActor.run {
             var record = DownloadRecord(key: "pawchive:patreon:42:100:0", provider: "Pawchive", postID: "100",
@@ -568,4 +687,5 @@ final class PersistenceTests: XCTestCase {
                        nextHome.appendingPathComponent("Library/com.apple.assets/clip.movpkg").path)
     }
 }
+
 

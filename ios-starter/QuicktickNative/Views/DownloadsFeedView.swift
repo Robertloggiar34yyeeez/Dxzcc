@@ -312,11 +312,7 @@ private struct DownloadContent: View {
         cacheTask?.cancel()
         cacheTask = Task { @MainActor in
             let built = await Task.detached(priority: .utility) {
-                var posts: [String: Post] = [:]
-                for record in records where record.state == .complete {
-                    if let post = record.offlinePost { posts[record.key] = post }
-                }
-                return posts
+                OfflineAttachmentCatalog.posts(from: records)
             }.value
             guard !Task.isCancelled, revision == recordRevision else { return }
             offlinePostCache = built
@@ -792,6 +788,7 @@ private struct DownloadTransferRow: View {
 /// The parent can refresh status labels without recreating decoded images,
 /// video surfaces, context menus, and SwiftUI playback observers in each card.
 private struct DownloadCachedCardRow: View, Equatable {
+    @EnvironmentObject private var store: AppStore
     let record: DownloadRecord
     let offlinePost: Post?
     let cacheReady: Bool
@@ -837,6 +834,20 @@ private struct DownloadCachedCardRow: View, Equatable {
                              onDelete: { manager.delete(record) })
                     .frame(maxWidth: .infinity)
                     .overlay { if selecting { selectionOverlay } }
+                if !selecting, let attachments = post.attachmentSummaries, !attachments.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Saved audio attachments", systemImage: "paperclip")
+                            .font(.subheadline.weight(.semibold))
+                        ForEach(attachments) { attachment in
+                            if let local = post.audioAttachment(attachment) {
+                                AudioAttachmentRow(audio: store.audio, post: local, name: attachment.name)
+                            }
+                        }
+                    }
+                    .padding(12)
+                    .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.horizontal, 12)
+                }
             } else if record.needsStandaloneVideoValidation || (record.kind == .hlsPackage && record.offlineHLSVerified == nil) {
                 ProgressView("Verifying offline video…")
                     .frame(maxWidth: .infinity, minHeight: 150)

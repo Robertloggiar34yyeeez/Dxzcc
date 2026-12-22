@@ -18,7 +18,9 @@ jobs:
   ios:
     # Mirage's native sdcpp XCFramework ships arm64 device/simulator slices.
     # The Intel runner cannot link its x86_64 simulator tests.
-    runs-on: macos-15
+    # Runs #939 and #940 never acquired a hosted macOS-15 ARM runner.
+    # Use the standard macOS 26 ARM image, with the same pinned Xcode below.
+    runs-on: macos-26
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5

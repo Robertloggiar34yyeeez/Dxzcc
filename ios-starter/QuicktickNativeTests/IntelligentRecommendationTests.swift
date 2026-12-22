@@ -4,6 +4,15 @@ import ImageIO
 @testable import QuicktickNative
 
 final class IntelligentRecommendationTests: XCTestCase {
+    func testPawchiveRecommendationMediaHaveIndependentProfiles() {
+        let rows: [([String], String, String)] = [(["photo"], "image", "IRL"),
+            (["illustration"], "image", "Drawn"), (["3d"], "video", "3D"), (["illustration"], "audio", "Audio")]
+        let posts = rows.enumerated().map { index, row in
+            Post(key: "pawchive:\(index)", id: String(index), provider: "pawchive", tags: row.0, type: row.1)
+        }
+        XCTAssertEqual(posts.map(\.recommendationMediumLabel), rows.map { $0.2 })
+        XCTAssertEqual(Set(posts.map { TasteConcepts.profileKey($0) }).count, 4)
+    }
     func testIncrementalScanSkipsCurrentPostsAcrossRestartAndCombinesStats() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -653,4 +662,5 @@ final class IntelligentRecommendationTests: XCTestCase {
         }
     }
 }
+
 

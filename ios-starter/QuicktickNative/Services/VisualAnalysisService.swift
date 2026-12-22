@@ -399,7 +399,10 @@ actor VisualAnalysisService {
         guard (useVision || lightweight), resourcesAllowAnalysis() else { return }
         if lightweight, lightVersions[post.stableID] == revision { return }
         let before = compatibleCachedFeatures(post, metadata: metadata) ?? metadata
-        var preview = await MediaImagePipeline.shared.cachedAnalysisImage(raw: post.cardPreviewURL)
+        var preview: DecodedMediaImage?
+        for raw in post.previewImageURLs {
+            if let cached = await MediaImagePipeline.shared.cachedAnalysisImage(raw: raw) { preview = cached; break }
+        }
         if preview == nil,
            AnimeVisualRecommendationPolicy.fetchesIdlePreview(post, domain: metadata.domain,
                favorite: favorite, disliked: disliked, lightweight: lightweight),

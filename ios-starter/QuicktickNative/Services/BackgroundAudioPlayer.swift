@@ -7,42 +7,96 @@ import SwiftUI
 /// iOS backgrounds the app. A single shared instance owns the current track.
 @MainActor final class BackgroundAudioPlayer: ObservableObject {
     @Published private(set) var currentPost: Post?
-    @Published private(set) var isPlaying = false
+    @Published private(set) var isPlaying = false {
+        didSet { if oldValue != isPlaying { onPlayingChanged?(isPlaying) } }
+    }
+    var onPlayingChanged: ((Bool) -> Void)?
+    var shouldDeactivateSession: (() -> Bool)?
     @Published private(set) var elapsed = 0.0
     @Published private(set) var duration = 0.0
     @Published private(set) var error: String?
+    @Published private(set) var isLoading = false
+    private var preparation: Task<Void, Never>?
+    private var statusObservation: NSKeyValueObservation?
+    private var endObservation: NSObjectProtocol?
+    private var playbackGeneration = UUID()
     @Published var volume: Float = 1 { didSet { player?.volume = volume } }
     private var player: AVPlayer?
     private var observer: Any?
     private var remoteInstalled = false
 
+    func togglePreferred(_ post: Post, downloads: DownloadManager?) {
+        let local = downloads?.records.first(where: { $0.key == post.stableID })?.offlinePost
+        toggle(local?.isAudio == true ? (local ?? post) : post)
+    }
+
     func toggle(_ post: Post) {
         guard post.isAudio else { return }
-        if currentPost?.stableID == post.stableID {
-            isPlaying ? pause() : resume()
+        if currentPost?.stableID == post.stableID, currentPost?.mediaUrl == post.mediaUrl, error == nil {
+            if !isLoading { isPlaying ? pause() : resume() }
             return
         }
-        stop()
-        guard let url = URL(string: post.mediaUrl),
-              url.isFileURL || url.scheme?.lowercased() == "https",
+        stop(deactivateSession: false)
+        currentPost = post
+        isLoading = true
+        preparation = Task { [weak self] in
+            do {
+                let media = URL(string: post.mediaUrl)?.isFileURL == true
+                    ? ResolvedMedia(mediaUrl: post.mediaUrl, type: post.type)
+                    : try await QuicktickAPIClient().resolveMedia(post)
+                guard !Task.isCancelled, let self else { return }
+                self.start(post, address: media.mediaUrl)
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.isLoading = false
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func start(_ post: Post, address: String) {
+        guard let url = URL(string: address), url.isFileURL || url.scheme == "https",
               !url.isFileURL || FileManager.default.fileExists(atPath: url.path) else {
-            error = "Audio file is not accessible."
-            return
+            isLoading = false; error = "Audio file is not accessible."; return
         }
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-            try AVAudioSession.sharedInstance().setActive(true)
+            let session = AVAudioSession.sharedInstance()
+            if session.category != .playback || session.mode != .default {
+                try session.setCategory(.playback, mode: .default)
+            }
+            try session.setActive(true)
             installRemoteCommands()
             let player = AVPlayer(url: url)
             player.volume = volume
             player.automaticallyWaitsToMinimizeStalling = true
             self.player = player
+            isLoading = false
+            let generation = playbackGeneration
+            statusObservation = player.currentItem?.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+                let failed = item.status == .failed
+                let message = item.error?.localizedDescription
+                Task { @MainActor [weak self] in
+                    guard self?.playbackGeneration == generation else { return }
+                    if failed {
+                        self?.error = message ?? "Audio playback failed."
+                        self?.pause()
+                    }
+                }
+            }
+            endObservation = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime,
+                object: player.currentItem, queue: .main) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.playbackGeneration == generation else { return }
+                        self.pause()
+                        self.seek(to: 0)
+                    }
+                }
             currentPost = post
             error = nil
             observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
                                                        queue: .main) { [weak self] time in
                 Task { @MainActor [weak self] in
-                    guard let self, let current = self.player else { return }
+                    guard let self, self.playbackGeneration == generation, let current = self.player else { return }
                     if time.seconds.isFinite { self.elapsed = max(0, time.seconds) }
                     let length = current.currentItem?.duration.seconds ?? 0
                     if length.isFinite && length > 0 { self.duration = length }
@@ -50,7 +104,11 @@ import SwiftUI
                 }
             }
             resume()
-        } catch { self.error = error.localizedDescription; stop(clearError: false) }
+        } catch {
+            stop(clearError: false)
+            currentPost = post
+            self.error = error.localizedDescription
+        }
     }
 
     func resume() { player?.play(); isPlaying = player != nil; updateNowPlaying() }
@@ -62,14 +120,21 @@ import SwiftUI
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
         elapsed = target; updateNowPlaying()
     }
-    func stop(clearError: Bool = true) {
+    func stop(clearError: Bool = true, deactivateSession: Bool = true) {
+        let hadPlayer = player != nil
+        playbackGeneration = UUID()
+        preparation?.cancel(); preparation = nil; statusObservation = nil; isLoading = false
+        if let endObservation { NotificationCenter.default.removeObserver(endObservation) }
+        endObservation = nil
         if let observer, let player { player.removeTimeObserver(observer) }
         observer = nil
         player?.pause(); player = nil
         currentPost = nil; isPlaying = false; elapsed = 0; duration = 0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         if clearError { error = nil }
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        if deactivateSession, hadPlayer, (shouldDeactivateSession?() ?? true) {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
     private func installRemoteCommands() {
         guard !remoteInstalled else { return }
@@ -106,18 +171,69 @@ import SwiftUI
 struct AudioPostPlayButton: View {
     @ObservedObject var audio: BackgroundAudioPlayer
     let post: Post
+    var manager: DownloadManager? = nil
+    var labeled = false
     private var active: Bool { audio.currentPost?.stableID == post.stableID }
+    private var playing: Bool { active && audio.isPlaying }
+    private var loading: Bool { active && audio.isLoading }
     var body: some View {
-        Button { audio.toggle(post) } label: {
-            Image(systemName: active && audio.isPlaying ? "pause.fill" : "play.fill")
-                .font(.system(size: 18, weight: .bold))
-                .frame(width: 50, height: 50)
-                .foregroundStyle(.white)
-                .background(AppTheme.accent, in: Circle())
+        Button { audio.togglePreferred(post, downloads: manager) } label: {
+            if labeled {
+                Label(loading ? "Loading audio…" : playing ? "Pause audio" : "Play audio",
+                      systemImage: playing ? "pause.fill" : "play.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .frame(minHeight: 50)
+                    .background(.black.opacity(0.82), in: Capsule())
+            } else {
+                Image(systemName: playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: 18, weight: .bold))
+                    .frame(width: 50, height: 50)
+                    .foregroundStyle(.white)
+                    .background(AppTheme.accent, in: Circle())
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(active && audio.isPlaying ? "Pause audio" : "Play audio")
         .accessibilityIdentifier("audio-play-\(post.stableID)")
+    }
+}
+
+/// An actual audio attachment is a native playback action, never a web link.
+struct AudioAttachmentRow: View {
+    @ObservedObject var audio: BackgroundAudioPlayer
+    let post: Post
+    let name: String
+    var manager: DownloadManager? = nil
+
+    private var active: Bool { audio.currentPost?.stableID == post.stableID && audio.isPlaying }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button {
+                audio.togglePreferred(post, downloads: manager)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "music.note")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name).lineLimit(2)
+                        Text("AUDIO").font(.caption).foregroundStyle(AppTheme.secondaryLabel)
+                    }
+                    Spacer()
+                    Image(systemName: active ? "pause.fill" : "play.fill")
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(active ? "Pause audio: \(name)" : "Play audio: \(name)")
+            .accessibilityIdentifier("attachment-audio-\(post.stableID)")
+            if let manager {
+                FeedDownloadControl(manager: manager, post: post)
+                    .frame(width: 50)
+            }
+        }
     }
 }
 
@@ -153,6 +269,13 @@ struct BackgroundAudioMiniPlayer: View {
                         .accessibilityLabel("Close audio player")
                 }
                 .buttonStyle(.plain)
+                if audio.isLoading { ProgressView("Loading audio…").font(.caption) }
+                if let error = audio.error {
+                    HStack {
+                        Text(error).font(.caption).lineLimit(2)
+                        Button("Retry") { audio.stop(); audio.toggle(post) }
+                    }
+                }
                 if volumeVisible {
                     Slider(value: Binding(get: { Double(audio.volume) },
                                           set: { audio.volume = Float($0) }), in: 0...1)
@@ -172,3 +295,4 @@ struct BackgroundAudioMiniPlayer: View {
         }
     }
 }
+

@@ -6,7 +6,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: 6.0
-    CURRENT_PROJECT_VERSION: 56
+    CURRENT_PROJECT_VERSION: 61
     MARKETING_VERSION: "1.4"
     GENERATE_INFOPLIST_FILE: YES
     INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
@@ -58,4 +58,5 @@ targets:
       - QuicktickNativeUITests
     dependencies:
       - target: QuicktickNative
+
 

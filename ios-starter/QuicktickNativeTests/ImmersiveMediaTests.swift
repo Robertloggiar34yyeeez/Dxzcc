@@ -3,6 +3,63 @@ import AVFoundation
 @testable import QuicktickNative
 
 final class ImmersiveMediaTests: XCTestCase {
+    func testBufferedStartupAndRecoveryDoNotOverrideUserIntent() throws {
+        let progressive = try XCTUnwrap(URL(string: "https://example.test/clip.mp4"))
+        let playlist = try XCTUnwrap(URL(string: "https://example.test/clip.m3u8"))
+        XCTAssertEqual(VideoStartupPolicy.forwardBufferDuration(progressive), 3)
+        XCTAssertEqual(VideoStartupPolicy.forwardBufferDuration(playlist), 1.5)
+        XCTAssertEqual(VideoStartupPolicy.forwardBufferDuration(URL(fileURLWithPath: "/tmp/clip.mp4")), 0)
+        XCTAssertTrue(VideoStartupPolicy.shouldResumePaused(requested: true, ownsPlayer: true,
+            paused: true, ready: true, position: 0.1, duration: 10))
+        XCTAssertFalse(VideoStartupPolicy.shouldResumePaused(requested: false, ownsPlayer: true,
+            paused: true, ready: true, position: 0.1, duration: 10))
+        XCTAssertFalse(VideoStartupPolicy.shouldResumePaused(requested: true, ownsPlayer: false,
+            paused: true, ready: true, position: 0.1, duration: 10))
+        XCTAssertFalse(VideoStartupPolicy.shouldResumePaused(requested: true, ownsPlayer: true,
+            paused: true, ready: true, position: 10, duration: 10))
+        XCTAssertFalse(VideoStartupPolicy.shouldResumePaused(requested: true, ownsPlayer: true,
+            paused: false, ready: true, position: 0.1, duration: 10))
+    }
+
+    @MainActor func testLatePrewarmAndRetentionCannotReplaceActivePlayer() async throws {
+        let posts = try await UITestMediaFactory.shared.posts(sort: "recommended")
+        let url = try XCTUnwrap(URL(string: posts[0].mediaUrl))
+        let pool = PlayerPool()
+        defer { pool.releaseAll() }
+        let player = pool.activate(key: "visible", url: url, muted: true, owner: "home", autoplay: false)
+        // Simulate a delayed old prewarm carrying a differing source.
+        let otherURL = url.deletingLastPathComponent().appendingPathComponent("stale.mp4")
+        pool.prewarm(key: "visible", url: otherURL)
+        pool.retain(["next"])
+        XCTAssertTrue(pool.ownsPlayback(key: "visible", owner: "home", player: player))
+        XCTAssertEqual(pool.activeKey, "visible")
+        XCTAssertEqual(pool.preparedURL(for: "visible"), url)
+    }
+
+    @MainActor func testRealFixtureResumesFromUnexpectedPauseButHonorsManualPause() async throws {
+        let posts = try await UITestMediaFactory.shared.posts(sort: "recommended")
+        let url = try XCTUnwrap(URL(string: posts[0].mediaUrl))
+        let pool = PlayerPool()
+        defer { pool.releaseAll() }
+        let player = pool.activate(key: "visible", url: url, muted: true, owner: "immersive")
+        for _ in 0..<200 {
+            if player.currentTime().seconds > 0.15 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(player.currentItem?.status, .readyToPlay)
+        XCTAssertGreaterThan(player.currentTime().seconds, 0.15)
+        player.pause()
+        let pausedAt = player.currentTime().seconds
+        XCTAssertFalse(pool.resumeUnexpectedPause(key: "visible", owner: "immersive", player: player, requested: false))
+        XCTAssertFalse(pool.resumeUnexpectedPause(key: "visible", owner: "home", player: player, requested: true))
+        XCTAssertTrue(pool.resumeUnexpectedPause(key: "visible", owner: "immersive", player: player, requested: true))
+        for _ in 0..<200 {
+            if player.currentTime().seconds > pausedAt + 0.1 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertGreaterThan(player.currentTime().seconds, pausedAt + 0.1)
+    }
+
     func testPlaybackRetriesKeepDirectOnlyAttachments() {
         XCTAssertFalse(MediaResolver.canResolveFreshURL(.coomer))
         XCTAssertFalse(MediaResolver.canResolveFreshURL(.kemono))

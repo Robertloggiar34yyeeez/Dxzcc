@@ -57,9 +57,13 @@ struct NativeSearchBar: View {
             }
             .onAppear(perform: restoreSearchDraft)
             .onDisappear(perform: persistSearchDraft)
+            .onChange(of: store.queryText) { _, _ in loaded = false; restoreSearchDraft() }
             .task(id: "pornhub-categories-" + store.selectedProvider.rawValue) { await loadPornhubCategories() }
             .task(id: "\(suggestionKey)|\(suggestionRetry)") { await updateSuggestions() }
             .task(id: suggestionKey) { await updateVideoSuggestions() }
+            .task(id: "\(store.selectedProvider.rawValue)|\(form.archiveCreatorReference ?? "")") {
+                await resolveArchiveCreatorLabel()
+            }
     }
 
     private var searchForm: some View {
@@ -70,7 +74,8 @@ struct NativeSearchBar: View {
             if isArchive, let reference = form.archiveCreatorReference {
                 HStack(spacing: 10) {
                     Image(systemName: "person.crop.circle.fill")
-                    Text(form.archiveCreatorLabel ?? reference).font(.subheadline.weight(.semibold))
+                    Text(form.archiveCreatorLabel == reference ? ArchiveCreator.fallbackLabel(reference: reference) : (form.archiveCreatorLabel ?? ArchiveCreator.fallbackLabel(reference: reference)))
+                        .font(.subheadline.weight(.semibold))
                     Spacer()
                     Button {
                         form.archiveCreatorReference = nil; form.archiveCreatorLabel = nil
@@ -136,7 +141,7 @@ struct NativeSearchBar: View {
             Text("Tap a tag name to remove it. Tap its block icon to include or exclude it.")
                 .font(.caption).foregroundStyle(.secondary)
         } else {
-            Text(isArchive ? "Search titles or choose an artist. Use video: before a title for videos only, or artist: before an exact artist name." :
+            Text(store.selectedProvider == .pawchive ? "Search tags and titles, or select an artist. Use artist: for an exact artist name." : isArchive ? "Search titles or choose an artist. Use video: before a title for videos only, or artist: before an exact artist name." :
                 (store.selectedProvider == .hanime
                  ? "Search by title keywords or tags (for example fantasy, ahegao, or \"dark skin\"). Use -\"tag\" to exclude a tag."
                  : "Search titles and keywords. Use quotes for phrases (\"red hair\") and -\"phrase\" to exclude them."))
@@ -188,7 +193,7 @@ struct NativeSearchBar: View {
            let reference = parsed.included.first, NativeProviderAPI.archiveCreatorRoute(reference) != nil {
             if form.archiveCreatorReference != reference {
                 form.archiveCreatorReference = reference
-                form.archiveCreatorLabel = reference
+                form.archiveCreatorLabel = nil
             }
             form.text = QueryParser.formatted(ParsedQuery(included: [], excluded: parsed.excluded))
         }
@@ -201,6 +206,18 @@ struct NativeSearchBar: View {
                 included: draft.included.filter { !$0.hasPrefix("niche:") },
                 excluded: draft.excluded))
         }
+    }
+
+    private func resolveArchiveCreatorLabel() async {
+        let provider = store.selectedProvider
+        guard provider.isArchive, let reference = form.archiveCreatorReference else { return }
+        let fallback = ArchiveCreator.fallbackLabel(reference: reference)
+        if let label = form.archiveCreatorLabel, !label.isEmpty, label != reference, label != fallback { return }
+        form.archiveCreatorLabel = fallback
+        guard let label = await store.api.archiveCreatorLabel(provider: provider, reference: reference),
+              !Task.isCancelled, store.selectedProvider == provider,
+              form.archiveCreatorReference == reference else { return }
+        form.archiveCreatorLabel = label
     }
 
     private func persistSearchDraft() {
@@ -308,7 +325,7 @@ struct NativeSearchBar: View {
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(focused ? AppTheme.accent : AppTheme.secondaryLabel)
                 .frame(width: 26)
-            TextField(store.selectedProvider == .rule34 ? "Search tags" : (isArchive ? "Search artists or posts" : "Search titles and keywords"), text: $form.text)
+            TextField(store.selectedProvider == .pawchive ? "Search tags, titles or artists" : store.selectedProvider == .rule34 ? "Search tags" : (isArchive ? "Search artists or posts" : "Search titles and keywords"), text: $form.text)
                 .focused($focused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -402,7 +419,7 @@ struct NativeSearchBar: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         } else if suggestionsFinished && !browsingPopularArtists {
-            Text("No matching artists. Check the spelling or use a different name.")
+            Text(store.selectedProvider == .pawchive ? "No matching artists. Search to find matching tags and titles." : "No matching artists. Check the spelling or use a different name.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -553,8 +570,8 @@ struct NativeSearchBar: View {
         }
         form.sourceQuery = query
         form.sourceSort = form.sort
-        store.searchDrafts[tab] = form
         store.commitSearch(query: query, sort: form.sort)
+        store.searchDrafts[tab] = form
         dismiss()
         Task { await store.refresh(immersive: immersive, trainSearch: true) }
     }
@@ -688,4 +705,5 @@ private struct RedgifsSearchNichePicker: View {
         }
     }
 }
+
 

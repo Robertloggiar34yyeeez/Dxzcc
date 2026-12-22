@@ -160,7 +160,9 @@ final class AppStore: ObservableObject {
         updatePiPAudioMix()
     }
     private func updatePiPAudioMix() {
-        players.feedVolumeScale = pipPlayer == nil ? 1 : (pipMuteFeed ? 0 : 0.15)
+        players.feedVolumeScale = VideoAudioMix.feedScale(audioPlaying: audio.isPlaying,
+            floatingVideo: pipPlayer != nil, muteFeed: pipMuteFeed)
+        pipPlayer?.volume = VideoAudioMix.floatingScale(audioPlaying: audio.isPlaying)
     }
     // The Home stack is unmounted when another tab is opened. Remember the
     // visible media across that gap while its geometry preferences reappear.
@@ -174,7 +176,7 @@ final class AppStore: ObservableObject {
             }
         }
     } }
-    @Published var queryText = "" { didSet { if oldValue != queryText && !committingSearch { invalidateFeed() } } }
+    @Published var queryText = "" { didSet { if oldValue != queryText { searchDrafts.removeValue(forKey: activeTab); if !committingSearch { invalidateFeed() } } } }
     @Published var feedSort = "recommended" { didSet { if oldValue != feedSort && !committingSearch { invalidateFeed() } } }
     @Published private(set) var feedRevision = UUID()
     @Published var favorites: [String: Post] = [:] {
@@ -311,6 +313,11 @@ final class AppStore: ObservableObject {
         self.feedPreviewPersistence = FeedPreviewPersistence(directory: localStorage.url.deletingLastPathComponent())
         self.api = api
         if let saved = localStorage.loadSelectedProvider() { selectedProvider = saved }
+        audio.onPlayingChanged = { [weak self] _ in self?.updatePiPAudioMix() }
+        audio.shouldDeactivateSession = { [weak self] in
+            guard let self else { return true }
+            return self.players.activeKey == nil && self.pipPlayer == nil
+        }
         players.onPlaybackStart = { [weak self] in
             self?.idleTask?.cancel()
             self?.stopActiveLearning(); self?.startActiveLearning()
@@ -1466,6 +1473,21 @@ final class AppStore: ObservableObject {
             persistLocal()
     }
 
+    @discardableResult
+    func commitArchiveCreatorSearch(provider: Provider, reference: String, label: String?) -> Bool {
+        guard provider.isArchive, NativeProviderAPI.archiveCreatorRoute(reference) != nil else { return false }
+        let excluded = QueryParser.parse(queryText).excluded
+        selectedProvider = provider
+        let query = QueryParser.formatted(ParsedQuery(included: [reference], excluded: excluded))
+        commitSearch(query: query, sort: feedSort)
+        // Set the matching draft after commitSearch invalidates the old one.
+        searchDrafts[activeTab] = SearchDraft(
+            text: QueryParser.formatted(ParsedQuery(included: [], excluded: excluded)),
+            archiveCreatorReference: reference, archiveCreatorLabel: label,
+            sort: feedSort, provider: provider, sourceQuery: query, sourceSort: feedSort)
+        return true
+    }
+
     func includeTag(_ tag: String) {
         let parsed = QueryParser.parse(queryText)
         let normal = selectedProvider == .rule34 ? tag : tag.replacingOccurrences(of: "_", with: " ")
@@ -1667,7 +1689,7 @@ final class AppStore: ObservableObject {
                     // Haven recommendations need visual evidence from poster
                     // images even when the corresponding video was not opened.
                     // Enqueue only; all network/model work remains idle-only.
-                    let visualBatch = [.rule34, .redgifs, .hhaven].contains(selectedProvider) ? 12 : 4
+                    let visualBatch = [.rule34, .redgifs, .hhaven].contains(selectedProvider) ? 12 : (selectedProvider == .pawchive ? 8 : 4)
                     for post in posts.prefix(visualBatch) {
                         guard !Task.isCancelled, generation == token else { return }
                         _ = await visual.enqueue(post, priority: 1)
@@ -2018,4 +2040,5 @@ private extension Array where Element == String {
         return filter { seen.insert($0.lowercased()).inserted }
     }
 }
+
 

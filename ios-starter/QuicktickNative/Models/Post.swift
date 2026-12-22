@@ -17,11 +17,12 @@ enum TopicDisplayIdentity {
     }
 }
 
-/// Metadata only: opaque attachments are opened through the original post.
+/// Playable attachments retain their selected file URL; opaque files remain metadata only.
 struct PostAttachmentSummary: Codable, Identifiable, Hashable, Sendable {
     let id: String
     let name: String
     let kind: String
+    var mediaURL: String? = nil
 }
 
 struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
@@ -38,6 +39,20 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
     var type: String = ""
     var embedUrl: String? = nil
     var attachmentSummaries: [PostAttachmentSummary]? = nil
+    /// Optional provider-advertised native-compatible playback alternative.
+    /// Keep mediaUrl as the original for downloads and sharing.
+    var nativeVideoURL: String? = nil
+
+    var recommendationMediumLabel: String {
+        if isAudio { return "Audio" }
+        switch VisualDomain.classify(self) {
+        case .anime: return "Drawn"
+        case .threeD: return "3D"
+        case .realLife: return "IRL"
+        case .mixed: return "Mixed"
+        default: return "Unclassified"
+        }
+    }
 
     var isImmersiveMedia: Bool {
         ["video", "gif"].contains(type.lowercased()) ||
@@ -50,6 +65,64 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
         providerKey == .erome && mediaUrl.isEmpty && isImmersiveMedia
     }
     var isAudio: Bool { type.lowercased() == "audio" }
+
+    /// The stable attachment key includes the provider, creator, source post
+    /// and file index. Grouping by post ID alone can mix different creators.
+    static func attachmentGroup(for key: String) -> String? {
+        let parts = key.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 5, let provider = Provider.identify(String(parts[0])),
+              provider.isArchive, parts.allSatisfy({ !$0.isEmpty }),
+              Int(parts[4]) != nil else { return nil }
+        return parts.dropLast().joined(separator: ":")
+    }
+
+    var attachmentGroup: String? { Self.attachmentGroup(for: stableID) }
+
+    /// The display name must never replace this service/user identity.
+    var archiveCreatorReference: String? {
+        guard let provider = providerKey, provider.isArchive else { return nil }
+        let reference: String
+        if let route = NativeProviderAPI.archivePostRoute(self) {
+            reference = "creator:\(route.service):\(route.user)"
+        } else if pageUrl.isEmpty, let group = attachmentGroup {
+            let parts = group.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 4, Provider.identify(String(parts[0])) == provider else { return nil }
+            reference = "creator:\(parts[1]):\(parts[2])"
+        } else { return nil }
+        return NativeProviderAPI.archiveCreatorRoute(reference) != nil ? reference : nil
+    }
+
+    var primaryAudioAttachment: Post? {
+        (attachmentSummaries ?? []).compactMap { audioAttachment($0) }.first
+    }
+
+    var playbackSource: Post {
+        guard type.lowercased() == "video", let nativeVideoURL,
+              let url = URL(string: nativeVideoURL), url.scheme == "https",
+              ["mp4", "m4v", "mov"].contains(url.pathExtension.lowercased()) else { return self }
+        var copy = self
+        copy.mediaUrl = url.absoluteString
+        return copy
+    }
+
+    func audioAttachment(_ attachment: PostAttachmentSummary) -> Post? {
+        guard attachment.kind.lowercased() == "audio", attachment.id != stableID,
+              let group = attachmentGroup, Self.attachmentGroup(for: attachment.id) == group else { return nil }
+        let offline = URL(string: mediaUrl)?.isFileURL == true
+        let address = attachment.mediaURL ?? ""
+        if offline {
+            guard let url = URL(string: address), url.isFileURL,
+                  FileManager.default.fileExists(atPath: url.path) else { return nil }
+        } else if !address.isEmpty {
+            guard let url = URL(string: address), url.scheme == "https" else { return nil }
+        }
+        var result = Post(key: attachment.id, id: id, provider: provider, tags: tags,
+                          mediaUrl: address, pageUrl: offline ? "" : pageUrl, type: "audio")
+        result.caption = attachment.name
+        result.creator = creator
+        result.category = category
+        return result
+    }
 
     /// The existing caption field carries the source's real title. Rule34 is
     /// intentionally title-free; other providers show an honest fallback when
@@ -191,7 +264,7 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case key, id, provider, score, tags, mediaUrl, previewUrl, thumbUrl, pageUrl, type, embedUrl, width, height, caption, creator, category, createdAt
-        case seriesID, seriesTitle, seriesPosterURL, episodePosterURL, episodeCoverURL, attachmentSummaries, contentRating
+        case seriesID, seriesTitle, seriesPosterURL, episodePosterURL, episodeCoverURL, attachmentSummaries, contentRating, nativeVideoURL
     }
 
     init(key: String, id: String, provider: String, score: Double = 0, tags: [String] = [], mediaUrl: String = "", previewUrl: String = "", thumbUrl: String = "", pageUrl: String = "", type: String = "", embedUrl: String? = nil) {
@@ -215,6 +288,7 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
         type = try c.decodeIfPresent(String.self, forKey: .type) ?? ""
         embedUrl = try c.decodeIfPresent(String.self, forKey: .embedUrl)
         attachmentSummaries = try? c.decode([PostAttachmentSummary].self, forKey: .attachmentSummaries)
+        nativeVideoURL = try? c.decode(String.self, forKey: .nativeVideoURL)
         width = try? c.decode(Double.self, forKey: .width); height = try? c.decode(Double.self, forKey: .height)
         caption = try? c.decode(String.self, forKey: .caption); creator = try? c.decode(String.self, forKey: .creator); category = try? c.decode(String.self, forKey: .category); createdAt = try? c.decode(Double.self, forKey: .createdAt)
         seriesID = try? c.decode(String.self, forKey: .seriesID)
@@ -229,3 +303,4 @@ struct PostPage: Codable, Sendable {
     var items: [Post]
     var hasMore: Bool?
 }
+

@@ -53,8 +53,10 @@ enum HomePaginationPolicy {
 
 private struct HomeAttachmentDisclosure: View {
     let attachments: [PostAttachmentSummary]
+    let post: Post
     let original: URL
     let reveal: (String) -> Bool
+    @EnvironmentObject private var store: AppStore
     @State private var expanded = false
     @Environment(\.openURL) private var openURL
 
@@ -62,22 +64,37 @@ private struct HomeAttachmentDisclosure: View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(attachments) { attachment in
-                    Button {
-                        if !reveal(attachment.id) { openURL(original) }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: attachment.kind == "audio" ? "music.note" : "doc")
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(attachment.name).lineLimit(2)
-                                Text(attachment.kind.uppercased()).font(.caption).foregroundStyle(AppTheme.secondaryLabel)
-                            }
-                            Spacer()
-                            Image(systemName: "arrow.up.right")
+                    if attachment.kind.lowercased() == "audio" {
+                        if let audio = post.audioAttachment(attachment) {
+                            // Older cached summaries have no URL. A loaded sibling
+                            // preserves the exact file; otherwise resolve by its key.
+                            let sibling = audio.mediaUrl.isEmpty
+                                ? store.posts.first(where: { $0.stableID == audio.stableID && $0.isAudio })
+                                : nil
+                            AudioAttachmentRow(audio: store.audio, post: sibling ?? audio,
+                                               name: attachment.name, manager: store.downloads)
+                        } else {
+                            Label("Audio unavailable", systemImage: "exclamationmark.circle")
+                                .font(.caption).foregroundStyle(AppTheme.secondaryLabel)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
+                    } else {
+                        Button {
+                            if !reveal(attachment.id) { openURL(original) }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "doc")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(attachment.name).lineLimit(2)
+                                    Text(attachment.kind.uppercased()).font(.caption).foregroundStyle(AppTheme.secondaryLabel)
+                                }
+                                Spacer()
+                                Image(systemName: "arrow.up.right")
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
                 Link("Open original post", destination: original)
                     .font(.caption)
@@ -409,7 +426,7 @@ struct HomeFeedView: View {
                         if let attachments = post.attachmentSummaries, !attachments.isEmpty,
                            NativeProviderAPI.archivePostRoute(post) != nil,
                            let original = URL(string: post.pageUrl) {
-                            HomeAttachmentDisclosure(attachments: attachments, original: original) { id in
+                            HomeAttachmentDisclosure(attachments: attachments, post: post, original: original) { id in
                                 guard store.posts.contains(where: { $0.stableID == id }) else { return false }
                                 proxy.scrollTo(id, anchor: .center)
                                 return true
@@ -1066,14 +1083,32 @@ struct HomeFeedView: View {
     }
     private func warmNext(after key: String?) async {
         guard !immersive, store.activeTab == 0, store.isForeground, !store.isStudioPresented, !Task.isCancelled else { return }
-        guard let key, let index = store.posts.firstIndex(where: { $0.stableID == key }) else { return }
-        // Home previews are the cheap look-ahead path. Creating/prerolling an
-        // offscreen AVPlayer downloaded multiple videos while the user swiped,
-        // fighting the visible player and the UI compositor for bandwidth.
-        store.players.retain([key])
-        // Decode modest previews before they enter the viewport. Video CDN
-        // resolution remains exclusive to the visible player.
-        for next in store.posts.dropFirst(index + 1).prefix(2) {
+        guard let key, store.inlinePlaybackID == key,
+              let index = store.posts.firstIndex(where: { $0.stableID == key }) else { return }
+        // Prewarm at most one nearby direct native clip, only once the
+        // visible video is advancing. Don't compete with its first frame.
+        let upcoming = Array(store.posts.dropFirst(index + 1).prefix(2))
+        let candidate = autoplayVideos ? upcoming.first(where: { post in
+            guard post.type.lowercased() == "video", let url = URL(string: post.playbackSource.mediaUrl) else { return false }
+            return VideoStartupPolicy.directNativeFile(url)
+        }) : nil
+        var retained: Set<String> = [key]
+        if let candidate { retained.insert(candidate.stableID) }
+        store.players.retain(retained)
+        if let candidate {
+            for _ in 0..<8 {
+                guard !Task.isCancelled, store.inlinePlaybackID == key, store.activeTab == 0 else { return }
+                if store.players.isActivelyPlaying(key) { break }
+                do { try await Task.sleep(for: .milliseconds(125)) } catch { return }
+            }
+            if store.players.isActivelyPlaying(key),
+               let media = try? await store.resolver.resolve(candidate.playbackSource),
+               let url = media.mediaUrlURL,
+               !Task.isCancelled, store.inlinePlaybackID == key, store.activeTab == 0 {
+                store.players.prewarm(key: candidate.stableID, url: url)
+            }
+        }
+        for next in upcoming {
             guard !Task.isCancelled else { return }
             for candidate in next.previewImageURLs {
                 guard !Task.isCancelled else { return }

@@ -12,6 +12,22 @@ struct ArchiveCreator: Codable, Sendable {
     let id: String
     let favorites: Int
     var reference: String { "creator:\(service):\(id)" }
+    var displayLabel: String { "\(name) · \(service)" }
+
+    static func label(in entries: [ArchiveCreator], reference: String) -> String? {
+        guard NativeProviderAPI.archiveCreatorRoute(reference) != nil else { return nil }
+        return entries.first { $0.reference == reference }.map(\.displayLabel)
+    }
+
+    static func fallbackLabel(reference: String, providedName: String? = nil) -> String {
+        guard let route = NativeProviderAPI.archiveCreatorRoute(reference) else { return "Unknown artist" }
+        let name = providedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !name.isEmpty, name.caseInsensitiveCompare(route.id) != .orderedSame,
+           name.caseInsensitiveCompare(reference) != .orderedSame, name.contains(where: \.isLetter) {
+            return "\(name) · \(route.service)"
+        }
+        return "Unknown artist · \(route.service)"
+    }
 
     static func explicitName(_ query: String) -> String? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -62,7 +78,7 @@ struct ArchiveCreator: Codable, Sendable {
     }
 
     private func prediction(provider: Provider?) -> TagSuggestion {
-        TagSuggestion(value: reference, label: "\(name) · \(service)", count: favorites,
+        TagSuggestion(value: reference, label: displayLabel, count: favorites,
                       avatarURL: provider.flatMap { avatarURL(for: $0) })
     }
 
@@ -622,12 +638,18 @@ actor QuicktickAPIClient {
                 let input = query.included.joined(separator: " ")
                 let explicit = ArchiveCreator.explicitName(input)
                 let name = explicit ?? input
-                if DirectorySearch.normalized(name).count >= 2 {
+                if provider == .pawchive && explicit == nil {
+                    // Unselected text (even an exact cached creator name) stays a keyword/tag query.
+                } else if DirectorySearch.normalized(name).count >= 2 {
                     // Plain keyword searches fall back to titles when the
                     // creator index is unavailable or the name isn't unique.
                     let directory: [ArchiveCreator]
-                    if explicit != nil { directory = try await self.creators(for: provider) }
-                    else { directory = (try? await self.creators(for: provider)) ?? [] }
+                    if explicit != nil || (query.included.count == 1 && name.contains(" ")) { directory = try await self.creators(for: provider) }
+                    else {
+                        // Keyword browsing must not wait for a multi-megabyte creator index.
+                        // Use the warm index; explicit artist searches still await the directory.
+                        directory = await self.cachedCreators(for: provider)
+                    }
                     if let reference = ArchiveCreator.exactReference(in: directory, query: name) {
                         resolved.included = [reference]
                     } else if explicit != nil {
@@ -700,6 +722,10 @@ actor QuicktickAPIClient {
             .appendingPathComponent("quicktick-\(provider.rawValue)-creators-v1.json")
     }
 
+    private func cachedCreators(for provider: Provider) -> [ArchiveCreator] {
+        archiveCreators[provider]?.entries ?? []
+    }
+
     private func creators(for provider: Provider) async throws -> [ArchiveCreator] {
         let freshFor: TimeInterval = 3 * 86_400
         let now = Date()
@@ -727,6 +753,14 @@ actor QuicktickAPIClient {
             try? data.write(to: file, options: .atomic)
         }
         return result
+    }
+
+    /// Display metadata only: no creator-directory work is added to the feed request.
+    func archiveCreatorLabel(provider: Provider, reference: String) async -> String? {
+        guard provider.isArchive, NativeProviderAPI.archiveCreatorRoute(reference) != nil else { return nil }
+        if let label = ArchiveCreator.label(in: cachedCreators(for: provider), reference: reference) { return label }
+        guard let entries = try? await creators(for: provider), !Task.isCancelled else { return nil }
+        return ArchiveCreator.label(in: entries, reference: reference)
     }
 
     func prefetchArchiveCreators(for provider: Provider) async {
@@ -824,4 +858,5 @@ actor QuicktickAPIClient {
         return try await request(path: "/api/sync", method: "POST", jsonBody: body)
     }
 }
+
 

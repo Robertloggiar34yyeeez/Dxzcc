@@ -46,6 +46,13 @@ private final class NativeProviderProtocol: URLProtocol, @unchecked Sendable {
         else if ["coomer.st", "kemono.cr", "pawchive.pw"].contains(host), path == "/api/v1/creators" {
             payload = #"[{"id":"42","service":"fanbox","name":"Fixture Artist","favorited":42},{"id":"51","service":"patreon","name":"Other Creator","favorited":8}]"#
         }
+        else if ["coomer.st", "kemono.cr", "pawchive.pw"].contains(host), path == "/api/v1/fanbox/user/42/post/p200" {
+            let covers = (0..<16).map { ["name": "cover-\($0).jpg", "path": "/ab/cover-\($0).jpg"] }
+            let attachments = covers + [["name": "late.mp4", "path": "/ab/late-clip.mp4"],
+                ["name": "loop.gif", "path": "/ab/late-loop.gif"]]
+            let value: [String: Any] = ["id": "p200", "service": "fanbox", "user": "42", "attachments": attachments]
+            payload = String(decoding: try! JSONSerialization.data(withJSONObject: value), as: UTF8.self)
+        }
         else if ["coomer.st", "kemono.cr", "pawchive.pw"].contains(host),
                 path == "/api/v1/fanbox/user/42/post/p100" {
             let post: [String: Any] = ["id": "p100", "service": "fanbox", "user": "42",
@@ -242,8 +249,13 @@ private final class NativeProviderProtocol: URLProtocol, @unchecked Sendable {
         }
         else if host == "api.rule34.xxx", path == "/autocomplete.php" { payload = #"[{"value":"engineering","label":"engineering (12)","count":12}]"# }
         else if host == "api.rule34.xxx" {
-            let comments = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "s" && $0.value == "comment" } == true
-            payload = comments ? #"<comments><comment id="7" creator="Fixture" body="A &amp; B" /></comments>"# : #"[{"id":1,"score":9,"rating":"s","tags":"engineering car","width":1920,"height":1080,"file_url":"https://media.rule34.xxx/clip.mp4","preview_url":"https://media.rule34.xxx/clip.jpg"}]"#
+            let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let comments = fields.contains { $0.name == "s" && $0.value == "comment" }
+            if fields.contains(where: { $0.name == "tags" && ($0.value?.contains("native_container_fixture") == true) }) {
+                payload = #"[{"id":93,"rating":"s","tags":"native_container_fixture","file_url":"https://media.rule34.xxx/original.webm","sample_url":"https://media.rule34.xxx/sample.mp4","preview_url":"https://media.rule34.xxx/poster.jpg"}]"#
+            } else {
+                payload = comments ? #"<comments><comment id="7" creator="Fixture" body="A &amp; B" /></comments>"# : #"[{"id":1,"score":9,"rating":"s","tags":"engineering car","width":1920,"height":1080,"file_url":"https://media.rule34.xxx/clip.mp4","preview_url":"https://media.rule34.xxx/clip.jpg"}]"#
+            }
         } else if host == "www.eporner.com", path.contains("/embed/") { payload = #"<html><script>var hash='00112233445566778899aabbccddeeff';</script></html>"# }
         else if host == "www.eporner.com", path.contains("/xhr/video/") { payload = #"{"sources":{"mp4":{"360p":{"src":"https://cdn.eporner.com/small.mp4"},"1080p":{"src":"https://cdn.eporner.com/full.mp4"}}}}"# }
         else if host == "www.eporner.com" {
@@ -409,6 +421,75 @@ private final class RateLimitProtocol: URLProtocol, @unchecked Sendable {
 }
 
 final class NativeProviderAPITests: XCTestCase {
+    func testArchiveCreatorDisplayNameUsesExactIdentityWithoutChangingSearchRoute() async throws {
+        let (api, session) = client(); defer { session.invalidateAndCancel() }
+        NativeProviderProtocol.log.reset()
+        let row: [String: Any] = ["id": "110", "service": "fanbox", "user": "42",
+            "title": "Studio notes", "file": ["name": "picture.jpg", "path": "/ab/cd.jpg"]]
+        let post = try XCTUnwrap(NativeProviderAPI.archiveItems(row, provider: .pawchive).first)
+        XCTAssertEqual(post.creator, "42")
+        let reference = try XCTUnwrap(post.archiveCreatorReference)
+        XCTAssertEqual(reference, "creator:fanbox:42")
+        XCTAssertEqual(ArchiveCreator.fallbackLabel(reference: reference, providedName: post.creator),
+                       "Unknown artist · fanbox")
+        let label = await api.archiveCreatorLabel(provider: .pawchive, reference: reference)
+        XCTAssertEqual(label, "Fixture Artist · fanbox")
+        let cached = await api.archiveCreatorLabel(provider: .pawchive, reference: reference)
+        XCTAssertEqual(cached, label)
+        XCTAssertEqual(NativeProviderProtocol.log.snapshot().filter { $0.url?.path == "/api/v1/creators" }.count, 1)
+        let feed = try await api.posts(provider: .pawchive, query: QueryParser.parse(reference), page: 1)
+        XCTAssertFalse(feed.items.isEmpty)
+        XCTAssertTrue(NativeProviderProtocol.log.snapshot().contains { $0.url?.path == "/api/v1/fanbox/user/42" })
+        XCTAssertFalse(NativeProviderProtocol.log.snapshot().contains { $0.url?.path == "/api/v1/posts" })
+        let sameID = [ArchiveCreator(name: "Different artist", service: "patreon", id: "42", favorites: 1),
+                      ArchiveCreator(name: "Fixture Artist", service: "fanbox", id: "42", favorites: 2)]
+        XCTAssertEqual(ArchiveCreator.label(in: sameID, reference: reference), "Fixture Artist · fanbox")
+        XCTAssertNil(ArchiveCreator.label(in: sameID, reference: "creator:fanbox:99"))
+        var offline = post
+        offline.pageUrl = ""
+        XCTAssertEqual(offline.archiveCreatorReference, reference)
+        var foreign = post
+        foreign.pageUrl = "https://kemono.cr/fanbox/user/42/post/110"
+        XCTAssertNil(foreign.archiveCreatorReference)
+    }
+
+    func testPawchiveKeywordBrowseDoesNotFetchCreatorDirectory() async throws {
+        let (api, session) = client(); defer { session.invalidateAndCancel() }
+        NativeProviderProtocol.log.reset()
+        _ = try await api.posts(provider: .pawchive, query: QueryParser.parse("cosplay"), page: 1)
+        XCTAssertFalse(NativeProviderProtocol.log.snapshot().contains { $0.url?.path.contains("creators") == true })
+        XCTAssertTrue(NativeProviderProtocol.log.snapshot().contains { $0.url?.path == "/api/v1/posts" })
+    }
+    func testPawchiveUnselectedSearchNeverBecomesCreatorRoute() async throws {
+        let (api, session) = client(); defer { session.invalidateAndCancel() }
+        _ = try await api.suggestions(provider: .pawchive, query: "fixture")
+        NativeProviderProtocol.log.reset()
+        let result = try await api.posts(provider: .pawchive,
+            query: QueryParser.parse("\"Fixture Artist\""), page: 1)
+        XCTAssertFalse(result.items.isEmpty)
+        let requests = NativeProviderProtocol.log.snapshot()
+        XCTAssertEqual(requests.map { $0.url?.path }, ["/api/v1/posts"])
+        XCTAssertEqual(URLComponents(url: try XCTUnwrap(requests.first?.url), resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "q" })?.value, "Fixture Artist")
+    }
+
+    func testPawchiveTagOnlyMatchAndPreviewFallbackPolicy() throws {
+        let row: [String: Any] = ["id": "110", "service": "fanbox", "user": "42",
+            "title": "Studio notes", "tags": ["watercolor", "illustration"],
+            "file": ["name": "picture.jpg", "path": "/ab/cd.jpg"]]
+        let post = try XCTUnwrap(NativeProviderAPI.archiveItems(row, provider: .pawchive,
+            locallyMatching: ["watercolor"]).first)
+        XCTAssertTrue(post.tags.contains("watercolor"))
+        XCTAssertEqual(post.previewImageURLs, ["https://img.pawchive.pw/thumbnail/data/ab/cd.jpg",
+            "https://file.pawchive.pw/data/ab/cd.jpg"])
+        XCTAssertTrue(MediaImagePipeline.permitsFallback(after: APIError.providerStatus(.pawchive, 404)))
+        XCTAssertFalse(MediaImagePipeline.permitsFallback(after: APIError.providerStatus(.pawchive, 403)))
+        XCTAssertFalse(MediaImagePipeline.permitsFallback(after: APIError.providerStatus(.pawchive, 429)))
+        XCTAssertTrue(MediaImagePipeline.retryablePageFailure(URLError(.timedOut)))
+        XCTAssertTrue(MediaImagePipeline.retryablePageFailure(APIError.providerStatus(.nhentai, 503)))
+        XCTAssertFalse(MediaImagePipeline.retryablePageFailure(APIError.providerStatus(.nhentai, 403)))
+        XCTAssertFalse(MediaImagePipeline.retryablePageFailure(APIError.providerStatus(.nhentai, 429)))
+    }
     func testFreeEromeCatalogSearchMediaAndRetry() async throws {
         let (api, session) = client(); defer { session.invalidateAndCancel() }
         NativeProviderProtocol.log.reset()
@@ -876,6 +957,10 @@ final class NativeProviderAPITests: XCTestCase {
             let sound = try XCTUnwrap(page.items.first(where: { $0.isAudio }))
             XCTAssertTrue(sound.mediaUrl.hasSuffix("/ab/sound.mp3"))
             XCTAssertTrue(sound.cardPreviewURL.isEmpty)
+            let cover = try XCTUnwrap(page.items.first(where: { $0.type == "image" }))
+            let attachment = try XCTUnwrap(cover.attachmentSummaries?.first(where: { $0.kind == "audio" }))
+            XCTAssertEqual(attachment.id, sound.stableID)
+            XCTAssertEqual(cover.audioAttachment(attachment)?.mediaUrl, sound.mediaUrl)
             let resolved = try await api.resolveMedia(page.items[1])
             XCTAssertTrue(resolved.mediaUrl.hasSuffix("/ab/ef.mp4"))
             let comments = try await api.comments(page.items[0])
@@ -939,7 +1024,7 @@ final class NativeProviderAPITests: XCTestCase {
             NativeProviderProtocol.log.reset()
             let host = provider == .pawchive ? "pawchive.pw" : (provider == .kemono ? "kemono.cr" : "coomer.st")
             let direct = try await api.posts(provider: provider,
-                query: QueryParser.parse("\"Fixture Artist\""), page: 1)
+                query: QueryParser.parse(provider == .pawchive ? "artist:fixture_artist" : "\"Fixture Artist\""), page: 1)
             XCTAssertEqual(direct.items.count, 3)
             let filtered = try await api.posts(provider: provider,
                 query: QueryParser.parse("artist:fixture_artist -cosplay"), page: 2)
@@ -1010,7 +1095,7 @@ final class NativeProviderAPITests: XCTestCase {
             XCTAssertTrue(predicted.items.first?.mediaUrl.hasSuffix("/ab/late-clip.mp4") == true)
             let resolved = try await api.resolveMedia(try XCTUnwrap(predicted.items.first))
             XCTAssertEqual(resolved.type, "video")
-            let query = NativeProviderProtocol.log.snapshot().last?.url
+            let query = NativeProviderProtocol.log.snapshot().last(where: { $0.url?.path == "/api/v1/posts" })?.url
                 .flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems
             XCTAssertEqual(query?.first(where: { $0.name == "q" })?.value, "Late Cover Walk")
         }
@@ -2058,6 +2143,18 @@ final class NativeProviderAPITests: XCTestCase {
         XCTAssertEqual(Set(StarterTastePick.characters.map(\.id)).count, StarterTastePick.characters.count)
     }
 
+    func testAdvertisedNativeVideoAlternativePreservesOriginal() async throws {
+        let (api, session) = client(); defer { session.invalidateAndCancel() }
+        let page = try await api.posts(provider: .rule34,
+            query: QueryParser.parse("native_container_fixture"), page: 1)
+        let video = try XCTUnwrap(page.items.first)
+        XCTAssertEqual(video.mediaUrl, "https://media.rule34.xxx/original.webm")
+        XCTAssertEqual(video.playbackSource.mediaUrl, "https://media.rule34.xxx/sample.mp4")
+        XCTAssertEqual(video.previewUrl, "https://media.rule34.xxx/poster.jpg")
+        let original = try await api.resolveMedia(video)
+        XCTAssertEqual(original.mediaUrl, video.mediaUrl)
+    }
+
     func testRule34BatchIsSmallAndStillIncludesNextPageMetadata() async throws {
         let (api, session) = client(); defer { session.invalidateAndCancel() }
         for immersive in [false, true] {
@@ -2278,4 +2375,5 @@ final class NativeProviderAPITests: XCTestCase {
         XCTAssertEqual(ranked.count, 2)
     }
 }
+
 
