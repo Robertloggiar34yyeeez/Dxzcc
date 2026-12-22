@@ -403,10 +403,13 @@ enum NativeProviderAPI {
         }
         let mediaID = text(gallery["media_id"])
         guard !mediaID.isEmpty, mediaID.utf8.allSatisfy({ (48...57).contains($0) }) else { throw APIError.invalidResponse }
-        let pages = Array(rows(gallery["pages"]).prefix(800))
-        guard !pages.isEmpty else { throw APIError.server("This manga has no readable pages.") }
+        guard let pages = gallery["pages"] as? [Any], !pages.isEmpty else {
+            throw APIError.server("This manga has no readable pages.")
+        }
+        guard pages.count <= 800 else { throw APIError.server("This book exceeds the 800-page download limit.") }
         let urls = pages.compactMap { descriptor in
-            nhentaiImageURL(path: text(descriptor["path"]), mediaID: mediaID, thumbnail: false)
+            let path = (descriptor as? String) ?? text((descriptor as? [String: Any])?["path"])
+            return nhentaiImageURL(path: path, mediaID: mediaID, thumbnail: false)
         }
         guard urls.count == pages.count else { throw APIError.server("NHentai returned invalid page image paths.") }
         return urls
@@ -2578,7 +2581,9 @@ extension NativeProviderAPI {
         var parameters: [URLQueryItem] = [.init(name: "o", value: String(offset))]
         let creator = videoTerms == nil && terms.count == 1 ? archiveCreatorRoute(terms[0]) : nil
         if creator == nil, !terms.isEmpty {
-            parameters.append(.init(name: "q", value: terms.joined(separator: " ")))
+            parameters.append(.init(name: "q", value: provider == .pawchive && videoTerms == nil
+                ? terms.joined(separator: " ").replacingOccurrences(of: "_", with: " ")
+                : terms.joined(separator: " ")))
         }
         // The archive endpoint is publication-ordered; it does not expose
         // a supported popularity sort, so QuickTick reranks locally.
@@ -2642,7 +2647,7 @@ extension NativeProviderAPI {
             throw APIError.invalidResponse
         }
         var (raw, total) = try decode(data)
-        if immersive || videoTerms != nil, !terms.isEmpty, creator == nil, !usedFallback, pageIndex == 0, raw.isEmpty {
+        if immersive || videoTerms != nil || provider == .pawchive, !terms.isEmpty, creator == nil, !usedFallback, pageIndex == 0, raw.isEmpty {
             // The archive keyword index searches post titles, not attachment
             // filenames. On a valid empty result, look at one bounded recent
             // page for exact local keyword matches, never after access denial.
@@ -2652,7 +2657,7 @@ extension NativeProviderAPI {
             (raw, total) = try decode(recent)
             usedFallback = true
         }
-        let localTerms = usedFallback && creator == nil ? terms : []
+        let localTerms = creator == nil && (usedFallback || (provider == .pawchive && videoTerms == nil)) ? terms : []
         // Reuse the formatter for all rows on this page, rather than constructing one per post.
         let dateFormatter = ISO8601DateFormatter()
         let visible = raw.flatMap { row -> [Post] in
@@ -2736,7 +2741,8 @@ extension NativeProviderAPI {
         // Artist/title metadata is useful but does not prove the identities
         // of people in real-life images or the content of opaque attachments.
         let author = text(row["artist"] ?? row["creator"] ?? row["user"])
-        var tags = strings(row["tags"])
+        var tags = Array(Set(strings(row["tags"]).filter { !$0.isEmpty })).sorted().prefix(128).map { $0 }
+        let sourceTags = Set(tags)
         let words = title.lowercased()
             .replacingOccurrences(of: "-", with: "_")
             .split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "_" })
@@ -2746,7 +2752,7 @@ extension NativeProviderAPI {
             tags.append(author.lowercased().replacingOccurrences(of: " ", with: "_"))
         }
         // Sort/dedupe to keep visual and text taste snapshots stable.
-        tags = Array(Set(tags)).sorted().prefix(32).map { $0 }
+        tags = Array(sourceTags).sorted() + Array(Set(tags).subtracting(sourceTags).sorted().prefix(max(0, 128 - sourceTags.count)))
         let prefix = origin(provider).absoluteString
         let pageURL = "\(prefix)/\(service)/user/\(user)/post/\(id)"
         let published = text(row["published"])

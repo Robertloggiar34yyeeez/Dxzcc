@@ -1083,7 +1083,8 @@ struct HomeFeedView: View {
     }
     private func warmNext(after key: String?) async {
         guard !immersive, store.activeTab == 0, store.isForeground, !store.isStudioPresented, !Task.isCancelled else { return }
-        guard let key, let index = store.posts.firstIndex(where: { $0.stableID == key }) else { return }
+        guard let key, store.inlinePlaybackID == key,
+              let index = store.posts.firstIndex(where: { $0.stableID == key }) else { return }
         // Prewarm at most one nearby direct native clip, only once the
         // visible video is advancing. Don't compete with its first frame.
         let upcoming = Array(store.posts.dropFirst(index + 1).prefix(2))

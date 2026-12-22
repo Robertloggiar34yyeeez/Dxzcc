@@ -680,6 +680,7 @@ private struct ImmersiveItemView: View {
     @State private var progress = 0.0
     @State private var duration = 0.0
     @State private var scrubbing = false
+    @State private var waitingForPlayback = false
     @State private var error: String?
     @State private var mediaRetry = 0
     @State private var automaticProviderRetry = 0
@@ -934,10 +935,11 @@ private struct ImmersiveItemView: View {
                 }
             }
             .overlay {
-                if active, post.isImmersiveMedia, (!ready || !introReady), gifURL == nil, error == nil {
+                if active, post.isImmersiveMedia, (!ready || !introReady || waitingForPlayback), gifURL == nil, error == nil {
                     VStack(spacing: 5) {
                         InfinityLoader(size: 44)
-                        Text("Loading media").font(.caption2.weight(.medium)).foregroundStyle(.white.opacity(0.82))
+                        Text(waitingForPlayback && ready ? "Buffering video" : "Loading media")
+                            .font(.caption2.weight(.medium)).foregroundStyle(.white.opacity(0.82))
                     }
                     .padding(14).background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 17))
                     .allowsHitTesting(false)
@@ -961,17 +963,20 @@ private struct ImmersiveItemView: View {
         .task(id: playbackTaskID) {
             guard active, presentationActive, store.isForeground, !store.isManualVisualScanRunning else {
                 endExposure(); player = nil; ready = false; introReady = true; gifURL = nil
+                waitingForPlayback = false
                 if !active { playing = true }
                 return
             }
             exposureStarted = .now; exposure = PlaybackExposure(); loopStart = 0; gifDecoded = false; gifClock = 0; lastGIFSample = .now
-            progress = 0; duration = 0; scrubbing = false; error = nil
+            progress = 0; duration = 0; scrubbing = false; error = nil; waitingForPlayback = false
             await prepare()
             guard !Task.isCancelled else { return }
             if !offline { store.recordImpression(post) }
             sampleExposure()
             var restoredResume = false
             var stalledSeconds = 0
+            var hasAdvanced = false
+            var resumedThisStall = false
             var lastTime = -1.0
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { break }
@@ -1014,10 +1019,24 @@ private struct ImmersiveItemView: View {
                     if seconds.isFinite, length.isFinite, length > 0 {
                         duration = length; progress = min(1, max(0, seconds / length))
                     }
-                    if playing && !scrubbing && introReady && (!seconds.isFinite || abs(seconds - lastTime) < 0.05) { stalledSeconds += 1 }
-                    else { stalledSeconds = 0; if player.timeControlStatus == .playing { error = nil } }
+                    let advancing = seconds.isFinite && lastTime >= 0 && lastTime.isFinite && abs(seconds - lastTime) >= 0.05
+                    if advancing { hasAdvanced = true }
+                    let requested = playing && !scrubbing && introReady && active && presentationActive &&
+                        store.isForeground && !showComments && !showTags && !browseHanime && !browsePornhub &&
+                        store.players.ownsPlayback(key: post.stableID, owner: playbackOwner, player: player)
+                    if requested && !advancing {
+                        stalledSeconds += 1
+                        if !resumedThisStall {
+                            resumedThisStall = store.players.resumeUnexpectedPause(key: post.stableID,
+                                owner: playbackOwner, player: player, requested: requested)
+                        }
+                    } else {
+                        stalledSeconds = 0; resumedThisStall = false
+                        if player.timeControlStatus == .playing { error = nil }
+                    }
+                    waitingForPlayback = requested && stalledSeconds > 0
                     lastTime = seconds
-                    if stalledSeconds >= VideoStartupPolicy.stallRetrySeconds(firstFrame: ready), !offline,
+                    if stalledSeconds >= VideoStartupPolicy.stallRetrySeconds(firstFrame: hasAdvanced), !offline,
                        PlayerPool.shouldRefreshRemoteFailure(PlayerPool.httpFailureStatus(player.currentItem)),
                        automaticProviderRetry < (post.providerKey == .hanime ? 2 : 1) {
                         automaticProviderRetry += 1
@@ -1025,7 +1044,12 @@ private struct ImmersiveItemView: View {
                         self.player = nil; ready = false; mediaRetry += 1
                         break
                     }
-                    if stalledSeconds >= 16 { error = "Playback is not advancing. Retry media or swipe to another clip." }
+                    if stalledSeconds >= 16 {
+                        player.pause()
+                        waitingForPlayback = false
+                        error = "Playback is not advancing. Retry media or swipe to another clip."
+                        break
+                    }
                 }
                 sampleExposure()
                 if watched > reportedWatch {
@@ -1038,7 +1062,7 @@ private struct ImmersiveItemView: View {
         }
         .onDisappear {
             endExposure(); player = nil; ready = false; introReady = true; gifURL = nil
-            playing = true
+            waitingForPlayback = false; playing = true
         }
         .onChange(of: scrubbing) { _, _ in exposure = PlaybackExposure() }
         .onChange(of: store.muted) { _, value in player?.isMuted = value }
@@ -1366,6 +1390,7 @@ struct CachedMediaImage: View {
     let url: String
     var preview = ""
     var alternatives: [String] = []
+    var fallback: [String] = []
     var pixels = 1024
     var comic = false
     var fill = false
@@ -1405,7 +1430,7 @@ struct CachedMediaImage: View {
             }
         }
         .animation(.easeOut(duration: 0.16), value: decoded != nil || previewDecoded != nil)
-        .task(id: "\(url):\(pixels):\(comic)") {
+        .task(id: "\(url):\(pixels):\(comic):\(fallback.joined(separator: "|"))") {
             let key = "\(url):\(pixels):\(comic)"
             if imageRequestKey != key {
                 imageRequestKey = key
@@ -1424,7 +1449,26 @@ struct CachedMediaImage: View {
                 onPrimaryDecoded?(image)
                 onDecoded?(image)
             }
-            catch { if !Task.isCancelled { failed = true } }
+            catch {
+                guard !Task.isCancelled else { return }
+                if MediaImagePipeline.permitsFallback(after: error) {
+                    var tried: Set<String> = [url, ""]
+                    for candidate in fallback where tried.insert(candidate).inserted {
+                        guard !Task.isCancelled else { return }
+                        do {
+                            let image = try await MediaImagePipeline.shared.image(raw: candidate, pixels: pixels, comicPreview: comic)
+                            try Task.checkCancellation()
+                            decoded = image
+                            onPrimaryDecoded?(image)
+                            onDecoded?(image)
+                            return
+                        } catch {
+                            guard MediaImagePipeline.permitsFallback(after: error) else { break }
+                        }
+                    }
+                }
+                if !Task.isCancelled { failed = true }
+            }
         }
         .task(id: "\(url):\(preview):\(alternatives.joined(separator: "|"))") {
             previewDecoded = nil

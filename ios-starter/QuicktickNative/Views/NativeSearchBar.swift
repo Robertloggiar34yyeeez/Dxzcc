@@ -137,7 +137,7 @@ struct NativeSearchBar: View {
             Text("Tap a tag name to remove it. Tap its block icon to include or exclude it.")
                 .font(.caption).foregroundStyle(.secondary)
         } else {
-            Text(isArchive ? "Search titles or choose an artist. Use video: before a title for videos only, or artist: before an exact artist name." :
+            Text(store.selectedProvider == .pawchive ? "Search tags and titles, or select an artist. Use artist: for an exact artist name." : isArchive ? "Search titles or choose an artist. Use video: before a title for videos only, or artist: before an exact artist name." :
                 (store.selectedProvider == .hanime
                  ? "Search by title keywords or tags (for example fantasy, ahegao, or \"dark skin\"). Use -\"tag\" to exclude a tag."
                  : "Search titles and keywords. Use quotes for phrases (\"red hair\") and -\"phrase\" to exclude them."))
@@ -309,7 +309,7 @@ struct NativeSearchBar: View {
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(focused ? AppTheme.accent : AppTheme.secondaryLabel)
                 .frame(width: 26)
-            TextField(store.selectedProvider == .rule34 ? "Search tags" : (isArchive ? "Search artists or posts" : "Search titles and keywords"), text: $form.text)
+            TextField(store.selectedProvider == .pawchive ? "Search tags, titles or artists" : store.selectedProvider == .rule34 ? "Search tags" : (isArchive ? "Search artists or posts" : "Search titles and keywords"), text: $form.text)
                 .focused($focused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -403,7 +403,7 @@ struct NativeSearchBar: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         } else if suggestionsFinished && !browsingPopularArtists {
-            Text("No matching artists. Check the spelling or use a different name.")
+            Text(store.selectedProvider == .pawchive ? "No matching artists. Search to find matching tags and titles." : "No matching artists. Check the spelling or use a different name.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

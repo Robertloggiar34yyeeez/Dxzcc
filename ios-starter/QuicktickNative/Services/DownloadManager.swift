@@ -336,8 +336,13 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
         var size: Int64 = 0
         for (index, page) in pages.enumerated() {
             guard isPreparing(post.stableID, id: preparationID) else { throw CancellationError() }
-            let data = try await MediaImagePipeline.shared.data(url: page)
-            guard CGImageSourceCreateWithData(data as CFData, nil) != nil else { throw APIError.invalidResponse }
+            let data: Data
+            do {
+                data = try await Self.downloadMangaPage(page)
+            } catch is CancellationError { throw CancellationError() }
+            catch {
+                throw APIError.server("Page \(index + 1) of \(pages.count): \(error.localizedDescription)")
+            }
             size += Int64(data.count)
             guard size <= 1_073_741_824 else { throw APIError.server("This book exceeds the 1 GB download limit.") }
             let name = String(format: "%04d", index + 1) + ".image"
@@ -354,6 +359,27 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
         }
         complete = true
         onCompleted?(post)
+    }
+
+    private static func downloadMangaPage(_ page: URL) async throws -> Data {
+        for attempt in 0..<3 {
+            try Task.checkCancellation()
+            do {
+                let data = try await MediaImagePipeline.shared.data(url: page)
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                      CGImageSourceGetCount(source) > 0,
+                      CGImageSourceGetStatus(source) == .statusComplete else {
+                    throw APIError.server("The source did not return a complete image.")
+                }
+                return data
+            } catch {
+                try Task.checkCancellation()
+                guard attempt < 2, MediaImagePipeline.retryablePageFailure(error) else { throw error }
+                try await Task.sleep(for: .milliseconds(500 * (attempt + 1)))
+                await MediaImagePipeline.shared.retryFailedImage(url: page)
+            }
+        }
+        throw APIError.invalidResponse
     }
 
     private func isPreparing(_ key: String, id: UUID) -> Bool {

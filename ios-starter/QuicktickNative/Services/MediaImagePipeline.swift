@@ -20,7 +20,7 @@ actor MediaImagePipeline {
     private var prefetchedGIF: (key: String, bytes: Data)?
     private var flights: [String: Task<Data, Error>] = [:]
     private var waiters: [String: Set<UUID>] = [:]
-    private var unavailableUntil: [String: (deadline: Date, message: String)] = [:]
+    private var unavailableUntil: [String: (deadline: Date, error: Error)] = [:]
     private(set) var hits = 0
     private(set) var misses = 0
     init(session: URLSession? = nil) {
@@ -29,6 +29,7 @@ actor MediaImagePipeline {
             let config = URLSessionConfiguration.default
             config.urlCache = URLCache(memoryCapacity: 16 * 1024 * 1024, diskCapacity: 128 * 1024 * 1024)
             config.httpMaximumConnectionsPerHost = 4
+            config.timeoutIntervalForResource = 35
             self.session = URLSession(configuration: config)
         }
     }
@@ -107,13 +108,14 @@ actor MediaImagePipeline {
         // A provider may return 403/404 for hundreds of expired thumbnails.
         // Avoid repeatedly sending the same failed request while a user scrolls;
         // retry shortly afterward in case a CDN recovers.
-        if let failure = unavailableUntil[key], failure.deadline > .now { throw APIError.server(failure.message) }
+        if let failure = unavailableUntil[key], failure.deadline > .now { throw failure.error }
         let pending: Task<Data, Error>
         if let shared = flights[key] { pending = shared }
         else {
             let session = session
             pending = Task {
-                var request = URLRequest(url: url); request.timeoutInterval = 20
+                var request = URLRequest(url: url)
+                request.timeoutInterval = url.host == "img.pawchive.pw" ? 8 : 20
                 let sourceHeaders = EromeGeneratedAPI.mediaHeaders(for: url)
                     .merging(HanimeGeneratedAPI.mediaHeaders(for: url)) { _, new in new }
                 for (header, value) in sourceHeaders {
@@ -149,7 +151,7 @@ actor MediaImagePipeline {
                             unavailableUntil.removeValue(forKey: earliest)
                         }
                     }
-                    unavailableUntil[key] = (.now.addingTimeInterval(8), error.localizedDescription)
+                    unavailableUntil[key] = (.now.addingTimeInterval(8), error)
                 }
                 throw error
             }
@@ -169,6 +171,19 @@ actor MediaImagePipeline {
     private func touch(_ key: String) { order.removeAll { $0 == key }; order.append(key) }
     func clearDecoded() { images.removeAll(); order.removeAll(); bytes = 0; prefetchedGIF = nil; unavailableUntil.removeAll() }
     func retryFailedImage(url: URL) { unavailableUntil.removeValue(forKey: url.absoluteString) }
+    nonisolated static func permitsFallback(after error: Error) -> Bool {
+        switch error {
+        case APIError.providerStatus(_, let status): return ![401, 403, 429, 451].contains(status)
+        case APIError.rateLimited: return false
+        case is CancellationError: return false
+        default: return (error as? URLError)?.code != .cancelled
+        }
+    }
+    nonisolated static func retryablePageFailure(_ error: Error) -> Bool {
+        if case APIError.providerStatus(_, let status) = error { return status == 408 || (500...599).contains(status) }
+        guard let error = error as? URLError else { return false }
+        return [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed].contains(error.code)
+    }
     /// Analysis may reuse decoded previews only. It cannot trigger network traffic.
     func cachedAnalysisImage(raw: String) -> DecodedMediaImage? {
         guard let key = order.reversed().first(where: { $0.hasPrefix(raw + ":") }), let value = images[key] else { return nil }

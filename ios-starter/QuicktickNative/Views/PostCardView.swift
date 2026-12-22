@@ -40,6 +40,7 @@ struct PostCardView: View {
     @State private var manualPlaybackRequested = false
     @State private var playing = false
     @State private var preparing = false
+    @State private var waitingForPlayback = false
     @State private var playbackError: String?
     @State private var mediaStreamRetry = 0
     @State private var watchSeconds = 0.0
@@ -47,6 +48,10 @@ struct PostCardView: View {
     @State private var showLikeHeart = false
     @State private var likeHeartSequence = 0
     private var playbackOwner: String { offline ? "downloads" : (playbackTab == 2 ? "favorites" : "home") }
+    private var requestedInlinePlayback: Bool {
+        store.inlinePlaybackID == post.stableID && store.pausedPlaybackID != post.stableID &&
+        (autoplayVideos || manualPlaybackRequested)
+    }
     private var fullBleed: Bool { playbackTab == 0 && !offline }
     private var isWebsitePost: Bool { post.providerKey == .hhaven && post.type.lowercased() == "web" }
     private var cardRadius: CGFloat { fullBleed && !AppTheme.isDeSlopified ? 0 : AppTheme.cardRadius }
@@ -382,7 +387,9 @@ struct PostCardView: View {
                 // The source image remains available for full-screen viewing.
                 // A 3x card decode produced ~16 MB textures on iPad and
                 // evicted adjacent previews from the shared 32 MB cache.
-                CachedMediaImage(url: post.cardPreviewURL, preview: post.previewUrl == post.cardPreviewURL ? post.thumbUrl : post.previewUrl,
+                CachedMediaImage(url: post.cardPreviewURL,
+                                 preview: post.providerKey?.isArchive == true ? "" : (post.previewUrl == post.cardPreviewURL ? post.thumbUrl : post.previewUrl),
+                                 fallback: post.providerKey?.isArchive == true ? post.previewImageURLs : [],
                                  pixels: min(1280, Int((fullBleed ? available.width : mediaSize.width) * 2)),
                                  comic: true, fill: !offline && !fullBleed,
                                  onPrimaryDecoded: { decoded in
@@ -500,13 +507,14 @@ struct PostCardView: View {
                     } else { store.inlinePlaybackID = post.stableID }
                 } label: {
                     HStack(spacing: 8) {
-                        if preparing { InfinityLoader(size: 24) } else { Image(systemName: playing ? "pause.fill" : "play.fill") }
-                        Text(playing ? "Pause" : "Play")
+                        if preparing || waitingForPlayback { InfinityLoader(size: 24) }
+                        else { Image(systemName: playbackError != nil ? "arrow.clockwise" : requestedInlinePlayback ? "pause.fill" : "play.fill") }
+                        Text(playbackError != nil ? "Retry" : waitingForPlayback ? "Buffering · Pause" : requestedInlinePlayback ? "Pause" : "Play")
                     }.font(.subheadline.weight(.semibold)).padding(12).frame(minHeight: 44).background(.ultraThinMaterial, in: Capsule())
                 }.disabled(preparing).buttonStyle(.plain).padding(10)
                     .accessibilityIdentifier("inline-play-\(post.stableID)")
-                    .accessibilityLabel(playing ? "Pause media" : "Play media")
-                    .accessibilityValue(playing ? "Playing" : "Paused")
+                    .accessibilityLabel(playbackError != nil ? "Retry media" : requestedInlinePlayback ? "Pause media" : "Play media")
+                    .accessibilityValue(waitingForPlayback ? "Buffering" : playing ? "Playing" : "Paused")
             } else {
                 Button { openMediaFullscreen() } label: {
                     Label(post.providerKey == .nhentai ? "Read manga" : "View full", systemImage: post.providerKey == .nhentai ? "book.fill" : "arrow.up.left.and.arrow.down.right")
@@ -535,8 +543,8 @@ struct PostCardView: View {
         }
     }
     private func preparePlayback() async {
-        preparing = true; playbackError = nil; playing = false
-        defer { preparing = false; reportWatch() }
+        preparing = true; playbackError = nil; playing = false; waitingForPlayback = false
+        defer { preparing = false; waitingForPlayback = false; reportWatch() }
         do {
             let resolved: ResolvedMedia
             if offline {
@@ -576,24 +584,39 @@ struct PostCardView: View {
             if store.pausedPlaybackID != post.stableID, store.activeTab == 0 { store.recordImpression(post) }
             var lastTime = p.currentTime().seconds
             var stalledSeconds = 0
+            var hasAdvanced = false
+            var resumedThisStall = false
             while !Task.isCancelled, store.inlinePlaybackID == post.stableID, store.activeTab == playbackTab, store.isForeground {
                 do { try await Task.sleep(for: .seconds(1)) } catch { break }
                 let seconds = p.currentTime().seconds
-                if store.pausedPlaybackID != post.stableID, introReady,
-                   p.currentItem?.status != .failed, (!seconds.isFinite || abs(seconds - lastTime) < 0.05) {
+                let advancing = seconds.isFinite && lastTime.isFinite && abs(seconds - lastTime) >= 0.05
+                if advancing { hasAdvanced = true }
+                let requested = requestedInlinePlayback && introReady && !comments &&
+                    store.fullScreenPlaybackID == nil && store.pipPostID != post.stableID &&
+                    store.players.ownsPlayback(key: post.stableID, owner: playbackOwner, player: p)
+                if requested, p.currentItem?.status != .failed, !advancing {
                     stalledSeconds += 1
-                } else { stalledSeconds = 0 }
+                    if !resumedThisStall {
+                        resumedThisStall = store.players.resumeUnexpectedPause(key: post.stableID,
+                            owner: playbackOwner, player: p, requested: requested)
+                    }
+                } else { stalledSeconds = 0; resumedThisStall = false }
+                waitingForPlayback = requested && stalledSeconds > 0
                 lastTime = seconds
-                // A stream can hang without ever transitioning to .failed.
-                // Retry a bounded number of times, never on a denial/rate limit.
-                if stalledSeconds >= VideoStartupPolicy.stallRetrySeconds(firstFrame: ready), !offline,
+                // A displayed first frame is not proof of actual progress.
+                // Retry only while the same clip is still requested.
+                if stalledSeconds >= VideoStartupPolicy.stallRetrySeconds(firstFrame: hasAdvanced), !offline,
                    mediaStreamRetry < (post.providerKey == .hanime ? 2 : 1),
                    PlayerPool.shouldRefreshRemoteFailure(PlayerPool.httpFailureStatus(p.currentItem)) {
                     store.players.release(post.stableID)
                     player = nil; ready = false; playbackError = nil; mediaStreamRetry += 1
                     return
                 }
-                if stalledSeconds >= 16 { playbackError = "Video is not advancing. Tap Retry to reload."; return }
+                if stalledSeconds >= 16 {
+                    p.pause()
+                    playbackError = "Video is not advancing. Tap Retry to reload."
+                    return
+                }
                 if p.timeControlStatus == .playing, store.activeTab == 0 {
                     watchSeconds += 1
                     let length = p.currentItem?.duration.seconds ?? 0
@@ -614,7 +637,7 @@ struct PostCardView: View {
         guard player != nil || gifURL != nil || ready || !introReady || playing || manualPlaybackRequested
                 || store.players.activeKey == post.stableID else { return }
         store.players.pause(post.stableID, owner: playbackOwner)
-        player = nil; gifURL = nil; ready = false; introReady = true; playing = false
+        player = nil; gifURL = nil; ready = false; introReady = true; playing = false; waitingForPlayback = false
         manualPlaybackRequested = false
     }
 }

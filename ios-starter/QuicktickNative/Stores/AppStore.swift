@@ -1674,7 +1674,7 @@ final class AppStore: ObservableObject {
                     // Haven recommendations need visual evidence from poster
                     // images even when the corresponding video was not opened.
                     // Enqueue only; all network/model work remains idle-only.
-                    let visualBatch = [.rule34, .redgifs, .hhaven].contains(selectedProvider) ? 12 : 4
+                    let visualBatch = [.rule34, .redgifs, .hhaven].contains(selectedProvider) ? 12 : (selectedProvider == .pawchive ? 8 : 4)
                     for post in posts.prefix(visualBatch) {
                         guard !Task.isCancelled, generation == token else { return }
                         _ = await visual.enqueue(post, priority: 1)

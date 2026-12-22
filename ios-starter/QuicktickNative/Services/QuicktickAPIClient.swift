@@ -622,7 +622,9 @@ actor QuicktickAPIClient {
                 let input = query.included.joined(separator: " ")
                 let explicit = ArchiveCreator.explicitName(input)
                 let name = explicit ?? input
-                if DirectorySearch.normalized(name).count >= 2 {
+                if provider == .pawchive && explicit == nil {
+                    // Unselected text (even an exact cached creator name) stays a keyword/tag query.
+                } else if DirectorySearch.normalized(name).count >= 2 {
                     // Plain keyword searches fall back to titles when the
                     // creator index is unavailable or the name isn't unique.
                     let directory: [ArchiveCreator]

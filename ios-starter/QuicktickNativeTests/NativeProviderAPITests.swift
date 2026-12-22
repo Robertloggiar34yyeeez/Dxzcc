@@ -428,6 +428,36 @@ final class NativeProviderAPITests: XCTestCase {
         XCTAssertFalse(NativeProviderProtocol.log.snapshot().contains { $0.url?.path.contains("creators") == true })
         XCTAssertTrue(NativeProviderProtocol.log.snapshot().contains { $0.url?.path == "/api/v1/posts" })
     }
+    func testPawchiveUnselectedSearchNeverBecomesCreatorRoute() async throws {
+        let (api, session) = client(); defer { session.invalidateAndCancel() }
+        _ = try await api.suggestions(provider: .pawchive, query: "fixture")
+        NativeProviderProtocol.log.reset()
+        let result = try await api.posts(provider: .pawchive,
+            query: QueryParser.parse("\"Fixture Artist\""), page: 1)
+        XCTAssertFalse(result.items.isEmpty)
+        let requests = NativeProviderProtocol.log.snapshot()
+        XCTAssertEqual(requests.map { $0.url?.path }, ["/api/v1/posts"])
+        XCTAssertEqual(URLComponents(url: try XCTUnwrap(requests.first?.url), resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "q" })?.value, "Fixture Artist")
+    }
+
+    func testPawchiveTagOnlyMatchAndPreviewFallbackPolicy() throws {
+        let row: [String: Any] = ["id": "110", "service": "fanbox", "user": "42",
+            "title": "Studio notes", "tags": ["watercolor", "illustration"],
+            "file": ["name": "picture.jpg", "path": "/ab/cd.jpg"]]
+        let post = try XCTUnwrap(NativeProviderAPI.archiveItems(row, provider: .pawchive,
+            locallyMatching: ["watercolor"]).first)
+        XCTAssertTrue(post.tags.contains("watercolor"))
+        XCTAssertEqual(post.previewImageURLs, ["https://img.pawchive.pw/thumbnail/data/ab/cd.jpg",
+            "https://file.pawchive.pw/data/ab/cd.jpg"])
+        XCTAssertTrue(MediaImagePipeline.permitsFallback(after: APIError.providerStatus(.pawchive, 404)))
+        XCTAssertFalse(MediaImagePipeline.permitsFallback(after: APIError.providerStatus(.pawchive, 403)))
+        XCTAssertFalse(MediaImagePipeline.permitsFallback(after: APIError.providerStatus(.pawchive, 429)))
+        XCTAssertTrue(MediaImagePipeline.retryablePageFailure(URLError(.timedOut)))
+        XCTAssertTrue(MediaImagePipeline.retryablePageFailure(APIError.providerStatus(.nhentai, 503)))
+        XCTAssertFalse(MediaImagePipeline.retryablePageFailure(APIError.providerStatus(.nhentai, 403)))
+        XCTAssertFalse(MediaImagePipeline.retryablePageFailure(APIError.providerStatus(.nhentai, 429)))
+    }
     func testFreeEromeCatalogSearchMediaAndRetry() async throws {
         let (api, session) = client(); defer { session.invalidateAndCancel() }
         NativeProviderProtocol.log.reset()
@@ -962,7 +992,7 @@ final class NativeProviderAPITests: XCTestCase {
             NativeProviderProtocol.log.reset()
             let host = provider == .pawchive ? "pawchive.pw" : (provider == .kemono ? "kemono.cr" : "coomer.st")
             let direct = try await api.posts(provider: provider,
-                query: QueryParser.parse("\"Fixture Artist\""), page: 1)
+                query: QueryParser.parse(provider == .pawchive ? "artist:fixture_artist" : "\"Fixture Artist\""), page: 1)
             XCTAssertEqual(direct.items.count, 3)
             let filtered = try await api.posts(provider: provider,
                 query: QueryParser.parse("artist:fixture_artist -cosplay"), page: 2)
