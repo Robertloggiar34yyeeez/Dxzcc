@@ -1747,9 +1747,23 @@ actor RecommendationEngine {
 
     private func positiveTermEntries(source: String, taste: TasteChoice, limit: Int, learned: RecommendationProfile? = nil) -> [(String, Double)] {
         let p = learned ?? profile(for: source)
-        let candidates = Set(p.terms.keys).union(tasteTokens(source: source, values: selectedTasteValues(taste))).union(tasteTokens(source: source, values: taste.notInto))
-        return candidates.map { ($0, effectiveTermScore(source: source, term: $0, taste: taste, learned: p)) }
-            .filter { $0.1 > 0.2 }.sorted { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 > $1.1 }.prefix(limit).map { $0 }
+        var candidates = Set<String>(p.terms.keys)
+        candidates.formUnion(tasteTokens(source: source, values: selectedTasteValues(taste)))
+        candidates.formUnion(tasteTokens(source: source, values: taste.notInto))
+
+        // Keep scoring and ordering separate so release builds do not have to
+        // infer a nested map/filter/sort expression involving tuple overloads.
+        var entries: [(String, Double)] = []
+        entries.reserveCapacity(candidates.count)
+        for term in candidates {
+            let weight: Double = effectiveTermScore(source: source, term: term, taste: taste, learned: p)
+            if weight > 0.2 { entries.append((term, weight)) }
+        }
+        entries.sort { lhs, rhs in
+            if lhs.1 == rhs.1 { return lhs.0 < rhs.0 }
+            return lhs.1 > rhs.1
+        }
+        return Array(entries.prefix(limit))
     }
 
     private func applyTermDelta(_ profile: inout RecommendationProfile, terms: [String], delta: Double) {
