@@ -56,13 +56,17 @@ final class AppStore: ObservableObject {
             do { try localStorage.saveSelectedProvider(selectedProvider) }
             catch { storageWarning = "Could not save the selected source: \(error.localizedDescription)" }
             savedFeeds.removeAll()
-            // Search terms and drafts belong to the selected source. Global
-            // exclusions live separately and remain intact.
+            // Curated recommendation topics and archive creator references
+            // belong to their provider; neither may switch off a new FYP.
+            // A manually entered Rule34 search can still be browsed on other
+            // sources as plain keywords, after stripping Rule34-only filters.
+            let hadTopic = selectedTopicTerm != nil
             selectedTopicTerm = nil
             searchDrafts.removeAll()
             if !queryText.isEmpty {
-                queryText = ""
-                return
+                let plain = oldValue == .rule34 && !hadTopic && selectedProvider != .hanime
+                    ? SearchFilters.split(queryText).tags : ""
+                if plain != queryText { queryText = plain; return }
             }
             invalidateFeed()
         }

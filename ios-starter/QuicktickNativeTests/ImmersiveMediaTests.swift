@@ -230,7 +230,8 @@ final class ImmersiveMediaTests: XCTestCase {
         let url = URL(fileURLWithPath: "/tmp/clip.mp4")
         let first = pool.player(for: "first", url: url)
         XCTAssertTrue(first.automaticallyWaitsToMinimizeStalling)
-        XCTAssertEqual(first.currentItem?.preferredForwardBufferDuration, 3)
+        XCTAssertEqual(first.currentItem?.preferredForwardBufferDuration, 0, "Local media must not request a remote buffering window")
+        XCTAssertEqual(VideoStartupPolicy.forwardBufferDuration(URL(string: "https://cdn.example.test/clip.mp4")!), 3)
         XCTAssertTrue(pool.player(for: "first", url: url) === first)
         for index in 0..<pool.capacity { _ = pool.player(for: "clip\(index)", url: url) }
         XCTAssertFalse(pool.player(for: "first", url: url) === first)

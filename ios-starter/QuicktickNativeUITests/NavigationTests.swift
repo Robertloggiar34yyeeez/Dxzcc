@@ -325,8 +325,11 @@ final class NavigationTests: XCTestCase {
         let app = XCUIApplication(); app.launchArguments = ["--ui-testing"]; app.launch()
         app.buttons["home-search-button"].tap()
         let fields = app.textFields.matching(identifier: "feed-search-input")
+        XCTAssertTrue(fields.firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(fields.count, 1)
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        // Simulator hardware-keyboard state can hide the software keyboard.
+        // Explicitly focus the field, then verify actual typed input below.
+        if !app.keyboards.firstMatch.waitForExistence(timeout: 3) { fields.firstMatch.tap() }
         // A fresh simulator can show the system QuickPath introduction over
         // the keyboard. Dismiss the observed prompt before sending input.
         let keyboardIntroduction = app.buttons["Continue"]

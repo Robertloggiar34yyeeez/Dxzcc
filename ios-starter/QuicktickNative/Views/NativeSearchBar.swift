@@ -56,6 +56,13 @@ struct NativeSearchBar: View {
                 }
             }
             .onAppear(perform: restoreSearchDraft)
+            .task {
+                // A sheet may not accept keyboard focus until its presentation
+                // transition has made the text field the active responder.
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                guard !Task.isCancelled else { return }
+                focused = true
+            }
             .onDisappear(perform: persistSearchDraft)
             .onChange(of: store.queryText) { _, _ in loaded = false; restoreSearchDraft() }
             .task(id: "pornhub-categories-" + store.selectedProvider.rawValue) { await loadPornhubCategories() }
@@ -165,7 +172,7 @@ struct NativeSearchBar: View {
 
     private func restoreSearchDraft() {
         guard !loaded else { return }
-        loaded = true; focused = true
+        loaded = true
         let split = SearchFilters.split(store.queryText)
         let parsed = QueryParser.parse(split.tags)
         let keywords = ProviderSearchCategories.split(parsed, provider: store.selectedProvider).keywords

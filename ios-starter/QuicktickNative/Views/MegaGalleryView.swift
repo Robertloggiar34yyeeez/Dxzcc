@@ -41,13 +41,14 @@ private enum MegaGalleryFailure: LocalizedError {
     case unavailable, noFolder, noMedia, timeout, transfer, sdk(Int)
     var errorDescription: String? {
         switch self {
-        case .unavailable: return "MEGA could not open this shared folder."
-        case .noFolder: return "No accessible MEGA folder link was found in the post."
-        case .noMedia: return "This folder has no supported video, audio or image files."
+        case .unavailable: return "MEGA could not open this share."
+        case .noFolder: return "No complete MEGA share link was found."
+        case .noMedia: return "This share has no supported video, audio or image files."
         case .timeout: return "MEGA took too long to respond. Try again."
         case .transfer: return "MEGA could not complete the download."
         case .sdk(let code):
             if code == -17 { return "MEGA transfer quota reached. Try again when quota is available." }
+            if code == -22 { return "MEGA requires a valid application key. Configure a QuickTick MEGA app key." }
             if code == -11 || code == -9 || code == -14 { return "This shared folder or file is unavailable, or its key is invalid." }
             return "MEGA returned an error (\(code)). Try again."
         }
@@ -62,6 +63,25 @@ private final class MegaGalleryRequestDelegate: NSObject, MEGARequestDelegate {
     func onRequestFinish(_ api: MEGASdk, request: MEGARequest, error: MEGAError) {
         if error.type == .apiOk { continuation.finish() }
         else { continuation.finish(throwing: MegaGalleryFailure.sdk(Int(error.type.rawValue))) }
+    }
+}
+
+// The SDK's publicNode property returns an owned node. It is handed off
+// once from the callback queue and subsequently used only by the main actor.
+private struct MegaPublicNode: @unchecked Sendable { let node: MEGANode }
+
+private final class MegaPublicNodeDelegate: NSObject, MEGARequestDelegate {
+    let continuation: AsyncThrowingStream<MegaPublicNode, Error>.Continuation
+    init(_ continuation: AsyncThrowingStream<MegaPublicNode, Error>.Continuation) { self.continuation = continuation }
+    func onRequestFinish(_ api: MEGASdk, request: MEGARequest, error: MEGAError) {
+        guard error.type == .apiOk else {
+            continuation.finish(throwing: MegaGalleryFailure.sdk(Int(error.type.rawValue))); return
+        }
+        guard let node = request.publicNode else {
+            continuation.finish(throwing: MegaGalleryFailure.unavailable); return
+        }
+        continuation.yield(MegaPublicNode(node: node))
+        continuation.finish()
     }
 }
 
@@ -89,8 +109,9 @@ private final class MegaGalleryModel: ObservableObject {
     @Published private(set) var downloadingID: String?
     @Published private(set) var transferProgress = 0.0
     @Published private(set) var truncated = false
-    private var folders: [URL] = [] // memory only, contains the share's key
+    private var folders: [MegaShareLink] = [] // memory only, contains the share's key
     private var sdk: MEGASdk?
+    private var publicNode: MEGANode?
     private var cancelToken: MEGACancelToken?
     private var cancelRequested = false
     private var operation = UUID()
@@ -101,7 +122,7 @@ private final class MegaGalleryModel: ObservableObject {
         operation = ticket; loading = true; notice = nil
         defer { if operation == ticket { loading = false } }
         do {
-            let links = try await api.archiveMegaFolderLinks(for: post)
+            let links = try await api.archiveMegaShareLinks(for: post)
             try Task.checkCancellation()
             guard operation == ticket else { return }
             folders = links
@@ -140,46 +161,114 @@ private final class MegaGalleryModel: ObservableObject {
         try Task.checkCancellation()
     }
 
+    private func resolvePublicNode(_ link: MegaShareLink, api: MEGASdk) async throws -> MEGANode {
+        let (stream, continuation) = AsyncThrowingStream<MegaPublicNode, Error>.makeStream()
+        api.publicNode(forMegaFileLink: link.url.absoluteString, delegate: MegaPublicNodeDelegate(continuation))
+        let result = try await withThrowingTaskGroup(of: MegaPublicNode.self) { group in
+            group.addTask {
+                for try await node in stream { return node }
+                throw MegaGalleryFailure.unavailable
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(45))
+                throw MegaGalleryFailure.timeout
+            }
+            defer { group.cancelAll() }
+            guard let node = try await group.next() else { throw MegaGalleryFailure.unavailable }
+            return node
+        }
+        try Task.checkCancellation()
+        return result.node
+    }
+
+    private func item(_ node: MEGANode, group: String, rootHandle: UInt64) -> MegaGalleryItem? {
+        guard node.type == .file, let name = node.name,
+              let size = node.size?.int64Value, size > 0 else { return nil }
+        let ext = (name as NSString).pathExtension.lowercased()
+        guard let kind = MegaGalleryItem.kind(for: ext) else { return nil }
+        if ["image", "gif"].contains(kind), size > 30 * 1024 * 1024 { return nil }
+        return MegaGalleryItem(id: "\(group):mega:\(rootHandle):\(node.handle)",
+            name: String(name.prefix(240)), kind: kind, fileExtension: ext, size: size, handle: node.handle)
+    }
+
+    private func selectedRoot(_ link: MegaShareLink, root: MEGANode, api: MEGASdk) async throws -> MEGANode {
+        guard let handle = link.selectedHandle, let kind = link.selectedKind else { return root }
+        var pending = [root]
+        var traversed = 0
+        while let node = pending.popLast(), traversed < 5_000 {
+            traversed += 1
+            if node.base64Handle == handle {
+                guard (kind == .file && node.type == .file) || (kind == .folder && node.type == .folder) else {
+                    throw MegaGalleryFailure.unavailable
+                }
+                return node
+            }
+            if node.type == .folder {
+                let children = api.children(forParent: node)
+                let count = min(children.size, 5_000 - traversed - pending.count)
+                if count > 0 {
+                    for index in 0..<count {
+                        if let child = children.node(at: index) { pending.append(child) }
+                    }
+                }
+            }
+            if traversed % 64 == 0 { try Task.checkCancellation(); await Task.yield() }
+        }
+        // Never silently expand a link limited to a child to all root files.
+        throw MegaGalleryFailure.unavailable
+    }
+
     private func openFolder(_ index: Int, for post: Post, ticket: UUID) async throws {
         guard let group = post.linkedMediaGroupID, folders.indices.contains(index) else { throw MegaGalleryFailure.noFolder }
         // Never allow the streaming helper to listen on the local network.
         sdk?.httpServerStop()
         sdk?.logout()
-        sdk = nil; items = []; truncated = false; currentFolder = index
-        // MEGA no longer requires app keys. A separately configured key can
-        // still be supplied by a distributing build if that changes.
-        let key = Bundle.main.object(forInfoDictionaryKey: "QUICKTICK_MEGA_APP_KEY") as? String ?? ""
+        sdk = nil; publicNode = nil; items = []; truncated = false; currentFolder = index
+        // Use the app's registered key when configured; never borrow a key
+        // from the MEGA reference apps. The SDK reports an explicit -22 if
+        // an empty or invalid key is rejected by the service.
+        let configured = Bundle.main.object(forInfoDictionaryKey: "QUICKTICK_MEGA_APP_KEY") as? String ?? ""
+        let key = configured.hasPrefix("$(") ? "" : configured.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let api = MEGASdk(appKey: key, userAgent: "QuickTick") else { throw MegaGalleryFailure.unavailable }
         sdk = api
         do {
-            try await request { api.login(toFolderLink: folders[index].absoluteString, delegate: $0) }
-            guard operation == ticket else { throw CancellationError() }
-            try await request { api.fetchNodes(with: $0) }
-            guard operation == ticket, let root = api.rootNode else { throw MegaGalleryFailure.unavailable }
-            // Bound traversal and sort filenames naturally (1, 2, 10).
-            var pending = [root]
+            let link = folders[index]
             var discovered: [MegaGalleryItem] = []
-            var traversed = 0
-            let rootHandle = root.handle
-            while let parent = pending.popLast(), traversed < 5_000, discovered.count < 250 {
-                try Task.checkCancellation()
-                let children = api.children(forParent: parent)
-                for i in 0..<children.size {
-                    guard traversed < 5_000, discovered.count < 250 else { truncated = true; break }
+            if link.kind == .file {
+                let node = try await resolvePublicNode(link, api: api)
+                guard operation == ticket else { throw CancellationError() }
+                publicNode = node
+                if let media = item(node, group: group, rootHandle: node.handle) { discovered.append(media) }
+            } else {
+                try await request { api.login(toFolderLink: link.url.absoluteString, delegate: $0) }
+                guard operation == ticket else { throw CancellationError() }
+                try await request { api.fetchNodes(with: $0) }
+                guard operation == ticket, let root = api.rootNode else { throw MegaGalleryFailure.unavailable }
+                let selected = try await selectedRoot(link, root: root, api: api)
+                guard operation == ticket else { throw CancellationError() }
+                // Yield periodically even with a large shared folder. Only
+                // enumerate the authorized selected subtree, never other shares.
+                var pending = [selected]
+                var traversed = 0
+                while let node = pending.popLast(), traversed < 5_000, discovered.count < 250 {
                     traversed += 1
-                    guard let node = children.node(at: i) else { continue }
-                    if node.type == .folder { pending.append(node); continue }
-                    guard node.type == .file, let name = node.name,
-                          let size = node.size?.int64Value, size > 0 else { continue }
-                    let ext = (name as NSString).pathExtension.lowercased()
-                    guard let kind = MegaGalleryItem.kind(for: ext) else { continue }
-                    if ["image", "gif"].contains(kind), size > 30 * 1024 * 1024 { continue }
-                    let id = "\(group):mega:\(rootHandle):\(node.handle)"
-                    discovered.append(MegaGalleryItem(id: id, name: String(name.prefix(240)),
-                        kind: kind, fileExtension: ext, size: size, handle: node.handle))
+                    if node.type == .folder {
+                        let children = api.children(forParent: node)
+                        let count = max(0, min(children.size, 5_000 - traversed - pending.count))
+                        if count < children.size { truncated = true }
+                        if count > 0 {
+                            for index in 0..<count {
+                                if let child = children.node(at: index) { pending.append(child) }
+                            }
+                        }
+                    } else if let media = item(node, group: group, rootHandle: root.handle) {
+                        discovered.append(media)
+                    }
+                    if traversed % 64 == 0 { try Task.checkCancellation(); await Task.yield() }
+                    guard operation == ticket else { throw CancellationError() }
                 }
+                if !pending.isEmpty { truncated = true }
             }
-            if !pending.isEmpty { truncated = true }
             guard !discovered.isEmpty else { throw MegaGalleryFailure.noMedia }
             var started = false
             for _ in 0..<4 {
@@ -190,20 +279,21 @@ private final class MegaGalleryModel: ObservableObject {
             }
             api.httpServerSetRestrictedMode(1) // only SDK-created node links
             api.httpServerEnableFolderServer(false)
+            api.httpServerEnableFileServer(true)
             guard operation == ticket else { throw CancellationError() }
             items = discovered.sorted {
                 let order = $0.name.localizedStandardCompare($1.name)
                 return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
             }
         } catch {
-            if operation == ticket { api.httpServerStop(); api.logout(); sdk = nil }
+            if operation == ticket { api.httpServerStop(); api.logout(); sdk = nil; publicNode = nil }
             throw error
         }
     }
 
     func stream(for item: MegaGalleryItem) -> URL? {
         guard let sdk, let handle = item.handle,
-              let node = sdk.node(forHandle: handle),
+              let node = publicNode?.handle == handle ? publicNode : sdk.node(forHandle: handle),
               let url = sdk.httpServerGetLocalLink(node),
               url.scheme == "http", let host = url.host,
               ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host) else { return nil }
@@ -212,7 +302,8 @@ private final class MegaGalleryModel: ObservableObject {
 
     func download(_ item: MegaGalleryItem, post: Post, manager: DownloadManager) async {
         guard downloadingID == nil, !loading,
-              let sdk, let handle = item.handle, let node = sdk.node(forHandle: handle) else { return }
+              let sdk, let handle = item.handle,
+              let node = publicNode?.handle == handle ? publicNode : sdk.node(forHandle: handle) else { return }
         guard item.size <= 2 * 1024 * 1024 * 1024 else { notice = "Files larger than 2 GB cannot be saved yet."; return }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("quicktick-mega-" + UUID().uuidString, isDirectory: true)
         let destination = directory.appendingPathComponent("media." + item.fileExtension)
@@ -248,7 +339,7 @@ private final class MegaGalleryModel: ObservableObject {
 
     func close() {
         operation = UUID(); cancelDownload()
-        sdk?.httpServerStop(); sdk?.logout(); sdk = nil
+        sdk?.httpServerStop(); sdk?.logout(); sdk = nil; publicNode = nil
         folders = []; items = []; folderCount = 0; loading = false
     }
 }
@@ -262,6 +353,8 @@ struct MegaGalleryView: View {
     @StateObject private var model = MegaGalleryModel()
     @State private var selected = ""
     @State private var streams: [String: URL] = [:]
+    @State private var warmedAssets: [String: AVURLAsset] = [:]
+    @State private var warmTask: Task<Void, Never>?
     @State private var downloadTask: Task<Void, Never>?
 
     private var saved: [DownloadRecord] { manager.linkedMedia(for: post) }
@@ -282,23 +375,25 @@ struct MegaGalleryView: View {
                 if model.folderCount > 1, !offline {
                     Menu {
                         ForEach(0..<model.folderCount, id: \.self) { index in
-                            Button("Folder \(index + 1)") {
-                                streams = [:]
+                            Button("Share \(index + 1)") {
+                                clearPreparedMedia()
                                 Task { await model.chooseFolder(index, for: post) }
                             }
                         }
-                    } label: { Label("Folder \(model.currentFolder + 1) of \(model.folderCount)", systemImage: "folder") }
+                    } label: { Label("Share \(model.currentFolder + 1) of \(model.folderCount)", systemImage: "link") }
                     .disabled(model.loading || model.downloadingID != nil)
                 }
                 if items.isEmpty {
-                    ContentUnavailableView(model.loading ? "Opening folder…" : "No media available",
+                    ContentUnavailableView(model.loading ? "Opening shared media…" : "No media available",
                         systemImage: "folder", description: model.loading ? nil : Text("No playable or saved files are available."))
                     if !offline && !model.loading { Button("Try again") { Task { await model.load(post: post, api: store.api) } } }
                 } else {
                     TabView(selection: $selected) {
                         ForEach(items) { item in
                             MegaGalleryPage(item: item, url: localURL(item) ?? streams[item.id],
-                                            active: selected == item.id, audio: store.audio)
+                                            warmedAsset: warmedAssets[item.id],
+                                            active: selected == item.id, audio: store.audio,
+                                            loading: model.loading, onRetry: { retryStream(item) })
                                 .tag(item.id)
                         }
                     }
@@ -351,6 +446,7 @@ struct MegaGalleryView: View {
         }
         .onChange(of: items.map(\.id), initial: true) { _, ids in
             streams = streams.filter { ids.contains($0.key) }
+            warmedAssets = warmedAssets.filter { ids.contains($0.key) }
             if !ids.contains(selected) {
                 selected = ids.contains(post.stableID) ? post.stableID : (ids.first ?? "")
             }
@@ -361,23 +457,53 @@ struct MegaGalleryView: View {
         .interactiveDismissDisabled(model.downloadingID != nil)
         .onDisappear {
             downloadTask?.cancel()
-            streams = [:]
+            clearPreparedMedia()
             model.close()
         }
     }
 
-    private func prepareSelected() {
-        guard let item = selection, !offline, localURL(item) == nil,
-              streams[item.id] == nil, let url = model.stream(for: item) else { return }
-        streams[item.id] = url
+    private func clearPreparedMedia() {
+        warmTask?.cancel(); warmTask = nil
+        streams = [:]; warmedAssets = [:]
     }
+
+    private func retryStream(_ item: MegaGalleryItem) {
+        streams.removeValue(forKey: item.id)
+        warmedAssets.removeValue(forKey: item.id)
+        prepareSelected()
+    }
+
+    private func prepareSelected() {
+        guard !offline, !model.loading, let item = selection, let index = items.firstIndex(of: item) else { return }
+        let bounds = max(0, index - 1)...min(items.count - 1, index + 1)
+        let nearby = bounds.map { items[$0] }
+        let ids = Set(nearby.map(\.id))
+        streams = streams.filter { ids.contains($0.key) }
+        warmedAssets = warmedAssets.filter { ids.contains($0.key) }
+        for candidate in nearby where localURL(candidate) == nil && streams[candidate.id] == nil {
+            if let url = model.stream(for: candidate) { streams[candidate.id] = url }
+        }
+        // Warm metadata for just one adjacent AV asset. Do not start a second
+        // player or download every file in the folder while browsing.
+        let adjacent = nearby.first { $0.id != selected && ["video", "audio"].contains($0.kind)
+            && localURL($0) == nil && streams[$0.id] != nil && warmedAssets[$0.id] == nil }
+        guard let adjacent, let url = streams[adjacent.id] else { return }
+        warmTask?.cancel()
+        let asset = AVURLAsset(url: url)
+        warmedAssets[adjacent.id] = asset
+        warmTask = Task { _ = try? await asset.load(.isPlayable) }
+    }
+
 }
 
 private struct MegaGalleryPage: View {
     let item: MegaGalleryItem
     let url: URL?
+    let warmedAsset: AVURLAsset?
     let active: Bool
     @ObservedObject var audio: BackgroundAudioPlayer
+    let loading: Bool
+    let onRetry: () -> Void
     @State private var player: AVPlayer?
     @State private var localImage: UIImage?
     @State private var failed = false
@@ -399,14 +525,16 @@ private struct MegaGalleryPage: View {
                     AsyncImage(url: url) { phase in
                         switch phase {
                         case .success(let image): image.resizable().scaledToFit()
-                        case .failure: Image(systemName: "photo.badge.exclamationmark")
+                        case .failure:
+                            Button("Retry image", systemImage: "arrow.clockwise") { onRetry(); retry += 1 }
+                                .buttonStyle(.borderedProminent)
                         default: Image(systemName: "photo")
                         }
-                    }
+                    }.id(retry)
                 }
             } else { Image(systemName: item.kind == "audio" ? "waveform" : "rectangle.stack").font(.system(size: 44)) }
-            if failed {
-                Button("Retry playback") { retry += 1 }
+            if active, !loading, url == nil || failed {
+                Button("Retry media") { onRetry(); retry += 1 }
                     .buttonStyle(.borderedProminent)
             }
         }
@@ -414,18 +542,22 @@ private struct MegaGalleryPage: View {
             player?.pause(); player = nil; localImage = nil; failed = false
             guard active, let url else { return }
             if item.kind == "video" || item.kind == "audio" {
-                let p = AVPlayer(url: url)
+                let mediaItem: AVPlayerItem
+                if let warmedAsset, warmedAsset.url == url { mediaItem = AVPlayerItem(asset: warmedAsset) }
+                else { mediaItem = AVPlayerItem(url: url) }
+                let p = AVPlayer(playerItem: mediaItem)
                 p.automaticallyWaitsToMinimizeStalling = !url.isFileURL
+                mediaItem.preferredForwardBufferDuration = VideoStartupPolicy.forwardBufferDuration(url)
                 p.volume = audio.isPlaying ? 0.25 : 1
                 player = p; p.play()
                 var prior = -1.0, stalled = 0
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(1)) } catch { break }
-                    if p.currentItem?.status == .failed { failed = true; p.pause(); break }
+                    if p.currentItem?.status == .failed || p.status == .failed { failed = true; p.pause(); break }
                     let position = p.currentTime().seconds
-                    if p.timeControlStatus == .waitingToPlayAtSpecifiedRate && abs(position - prior) < 0.05 {
-                        stalled += 1
-                    } else { stalled = 0 }
+                    let progressing = position.isFinite && prior.isFinite && abs(position - prior) >= 0.05
+                    if p.timeControlStatus != .paused && !progressing { stalled += 1 }
+                    else { stalled = 0 }
                     if stalled >= 20 { failed = true; p.pause(); break }
                     prior = position
                 }

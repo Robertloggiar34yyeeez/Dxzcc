@@ -91,7 +91,7 @@ struct PostCardView: View {
         cardContent
             .contextMenu {
                 if !offline, NativeProviderAPI.archivePostRoute(post) != nil {
-                    Button("Check linked folders", systemImage: "folder") { openLinkedGallery() }
+                    Button("Find linked media", systemImage: "link") { openLinkedGallery() }
                 }
                 ForEach(creditedArtists.prefix(3), id: \.self) { artist in
                     Button {
@@ -530,7 +530,7 @@ struct PostCardView: View {
         .overlay(alignment: .bottomTrailing) {
             if post.hasMegaFolder == true {
                 Button(action: openLinkedGallery) {
-                    Label("Open media gallery", systemImage: "rectangle.stack")
+                    Label("Play linked media", systemImage: "play.rectangle")
                         .font(.caption.weight(.semibold)).padding(12)
                         .background(.ultraThinMaterial, in: Capsule())
                 }.buttonStyle(.plain).padding(10)

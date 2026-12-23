@@ -425,7 +425,7 @@ final class NativeProviderAPITests: XCTestCase {
         let link = "https://mega.nz/folder/AbCd1234#abcdefghijklmnopqrstuv"
         let legacy = "https://mega.co.nz/#F!AbCd1234!abcdefghijklmnopqrstuv"
         let body = "<a href=\"\(link)\">Shared folder</a> \(legacy) \(link)"
-        XCTAssertEqual(NativeProviderAPI.megaFolderURLs(in: body).count, 2)
+        XCTAssertEqual(NativeProviderAPI.megaFolderURLs(in: body).count, 1, "Modern and legacy spellings of the same share must not duplicate it")
         XCTAssertTrue(NativeProviderAPI.megaFolderURLs(in: "https://mega.nz.evil.test/folder/AbCd1234#abcdefghijklmnopqrstuv").isEmpty)
         XCTAssertTrue(NativeProviderAPI.megaFolderURLs(in: "https://mega.nz/folder/AbCd1234").isEmpty)
         var row: [String: Any] = ["id": "110", "service": "fanbox", "user": "42",
@@ -444,6 +444,32 @@ final class NativeProviderAPITests: XCTestCase {
         let encoded = try JSONEncoder().encode(cover)
         XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("abcdefghijklmnopqrstuv"))
         XCTAssertEqual(try JSONDecoder().decode(Post.self, from: encoded).hasMegaFolder, true)
+    }
+
+    func testMegaShareDetectionSupportsEscapedFileAndSelectedFolderLinks() throws {
+        // Synthetic credentials, never contact MEGA in a parser test.
+        let key = String(repeating: "A", count: 43)
+        let file = "https://mega.nz/file/AbCd1234#\(key)"
+        let legacy = "https://mega.co.nz/#!AbCd1234!\(key)"
+        let selected = "https://mega.nz/folder/AbCd1234&#35;abcdefghijklmnopqrstuv/file/QrSt5678"
+        let links = MegaShareLink.links(in: "<a href=\"\(file)\">Clip</a> \(legacy) \(selected)")
+        XCTAssertEqual(links.count, 2)
+        XCTAssertEqual(links.first?.kind, .file)
+        XCTAssertEqual(links.last?.selectedHandle, "QrSt5678")
+        XCTAssertEqual(links.last?.selectedKind, .file)
+        XCTAssertEqual(links.last?.url.absoluteString, "https://mega.nz/folder/AbCd1234#abcdefghijklmnopqrstuv")
+        XCTAssertTrue(MegaShareLink.links(in: "https://mega.nz.evil.test/file/AbCd1234#\(key)").isEmpty)
+        XCTAssertTrue(MegaShareLink.links(in: "https://mega.nz/file/AbCd1234#short").isEmpty)
+        XCTAssertTrue(MegaShareLink.links(in: "\(file)extra").isEmpty)
+
+        let row: [String: Any] = ["id": "110", "service": "fanbox", "user": "42",
+            "title": "Play fixture", "file": ["name": "cover.jpg", "path": "/ab/cd.jpg"]]
+        let payload: [String: Any] = ["post": row, "attachments": [["url": file]]]
+        XCTAssertEqual(NativeProviderAPI.archiveMegaLinks(payload).first?.kind, .file)
+        let cover = try XCTUnwrap(NativeProviderAPI.archiveItems(payload, provider: .pawchive).first)
+        XCTAssertEqual(cover.hasMegaFolder, true)
+        XCTAssertEqual(cover.type, "image")
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(cover), as: UTF8.self).contains(key))
     }
 
     func testArchiveCreatorDisplayNameUsesExactIdentityWithoutChangingSearchRoute() async throws {

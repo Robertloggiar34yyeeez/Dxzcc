@@ -25,6 +25,70 @@ struct PostAttachmentSummary: Codable, Identifiable, Hashable, Sendable {
     var mediaURL: String? = nil
 }
 
+/// A complete, authorized MEGA share link. Deliberately not Codable: share keys
+/// and local streaming URLs must never enter a persisted post or download.
+struct MegaShareLink: Hashable, Sendable {
+    enum Kind: String, Hashable, Sendable { case folder, file }
+    let kind: Kind
+    let url: URL
+    let selectedKind: Kind?
+    let selectedHandle: String?
+
+    private static let expression = try! NSRegularExpression(
+        pattern: #"(?i)https://(?:www\.)?mega\.(?:nz|co\.nz)/(?:folder/[A-Za-z0-9_-]{8}#[A-Za-z0-9_-]{22}(?:/(?:folder|file)/[A-Za-z0-9_-]{8})?|file/[A-Za-z0-9_-]{8}#[A-Za-z0-9_-]{43}|#F![A-Za-z0-9_-]{8}![A-Za-z0-9_-]{22}|#![A-Za-z0-9_-]{8}![A-Za-z0-9_-]{43})(?![A-Za-z0-9_/?#%!-])"#)
+
+    static func links(in raw: String) -> [Self] {
+        // Decode only link separators used by HTML/URL escaping. Do not fetch
+        // arbitrary hyperlinks, execute markup, or follow redirects.
+        var body = String(raw.prefix(65_536))
+        guard body.range(of: "mega.", options: .caseInsensitive) != nil else { return [] }
+        for (escaped, plain) in [
+            ("&amp;", "&"), ("&#35;", "#"), ("&#x23;", "#"), ("&num;", "#"),
+            ("&#33;", "!"), ("&#x21;", "!"), ("&#47;", "/"), ("&#x2f;", "/"),
+            ("%23", "#"), ("%21", "!"), ("%2f", "/")
+        ] {
+            body = body.replacingOccurrences(of: escaped, with: plain, options: .caseInsensitive)
+        }
+        var seen = Set<Self>()
+        var result: [Self] = []
+        for match in expression.matches(in: body, range: NSRange(body.startIndex..., in: body)).prefix(40) {
+            guard let range = Range(match.range, in: body),
+                  let components = URLComponents(string: String(body[range])),
+                  components.scheme?.lowercased() == "https",
+                  ["mega.nz", "www.mega.nz", "mega.co.nz", "www.mega.co.nz"].contains(components.host?.lowercased() ?? ""),
+                  components.user == nil, components.password == nil, components.port == nil,
+                  components.query == nil, let fragment = components.fragment else { continue }
+            let segments = components.path.split(separator: "/").map(String.init)
+            let kind: Kind
+            let handle: String
+            let key: String
+            var selectedKind: Kind?
+            var selectedHandle: String?
+            if segments.count == 2, let current = Kind(rawValue: segments[0].lowercased()) {
+                kind = current; handle = segments[1]
+                let parts = fragment.split(separator: "/").map(String.init)
+                guard let first = parts.first else { continue }
+                key = first
+                if parts.count == 3, current == .folder {
+                    guard let selection = Kind(rawValue: parts[1].lowercased()) else { continue }
+                    selectedKind = selection; selectedHandle = parts[2]
+                } else if parts.count != 1 { continue }
+            } else if segments.isEmpty {
+                let parts = fragment.components(separatedBy: "!")
+                guard parts.count == 3, parts[0].lowercased() == "f" || parts[0].isEmpty else { continue }
+                kind = parts[0].isEmpty ? .file : .folder
+                handle = parts[1]; key = parts[2]
+            } else { continue }
+            guard handle.count == 8, key.count == (kind == .folder ? 22 : 43),
+                  let url = URL(string: "https://mega.nz/\(kind.rawValue)/\(handle)#\(key)") else { continue }
+            let link = Self(kind: kind, url: url, selectedKind: selectedKind, selectedHandle: selectedHandle)
+            if seen.insert(link).inserted { result.append(link) }
+            if result.count == 20 { break }
+        }
+        return result
+    }
+}
+
 struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
     let key: String
     let id: String
@@ -39,7 +103,7 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
     var type: String = ""
     var embedUrl: String? = nil
     var attachmentSummaries: [PostAttachmentSummary]? = nil
-    /// Only a marker is persisted; the shared folder URL may contain a private key.
+    /// Legacy field name: marks a shared MEGA folder or file, never its link/key.
     var hasMegaFolder: Bool? = nil
 
     var linkedMediaGroupID: String? {

@@ -773,8 +773,8 @@ actor QuicktickAPIClient {
         return url
     }
 
-    func archiveMegaFolderLinks(for post: Post) async throws -> [URL] {
-        try await NativeProviderAPI.archiveMegaFolderLinks(session: session, post: post)
+    func archiveMegaShareLinks(for post: Post) async throws -> [MegaShareLink] {
+        try await NativeProviderAPI.archiveMegaShareLinks(session: session, post: post)
     }
 
     func resolveMedia(_ post: Post, hanimeVariant: Int = 0, refreshArchive: Bool = false) async throws -> ResolvedMedia {

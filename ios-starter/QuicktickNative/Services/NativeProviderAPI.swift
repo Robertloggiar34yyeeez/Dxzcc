@@ -2722,33 +2722,42 @@ extension NativeProviderAPI {
         return CommentPage(items: items, available: true, message: nil)
     }
 
-    /// Recognize complete public MEGA folder links in source HTML/text, including
-    /// legacy links. Never treat a folder page as a direct media URL.
+    /// Backwards-compatible helper for callers that only accept folders.
     static func megaFolderURLs(in raw: String) -> [URL] {
-        let body = String(raw.prefix(65_536))
-        let pattern = #"(?i)https://(?:www\.)?mega\.(?:nz|co\.nz)/(?:folder/[A-Za-z0-9_-]{8}#[A-Za-z0-9_-]{22}(?:/(?:folder|file)/[A-Za-z0-9_-]{8})?|#F![A-Za-z0-9_-]{8}![A-Za-z0-9_-]{22})(?![A-Za-z0-9_/-])"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
-        var seen = Set<URL>()
-        return regex.matches(in: body, range: NSRange(body.startIndex..., in: body)).prefix(20).compactMap { match in
-            guard let range = Range(match.range, in: body),
-                  let components = URLComponents(string: String(body[range])),
-                  components.scheme?.lowercased() == "https",
-                  ["mega.nz", "www.mega.nz", "mega.co.nz", "www.mega.co.nz"].contains(components.host?.lowercased() ?? ""),
-                  components.user == nil, components.password == nil, components.port == nil,
-                  components.query == nil, let link = components.url,
-                  seen.insert(link).inserted else { return nil }
-            return link
-        }
+        MegaShareLink.links(in: raw).filter { $0.kind == .folder }.map(\.url)
     }
 
-    private static func archiveMegaLinks(_ row: [String: Any]) -> [URL] {
+    /// Examine the provider's metadata only, not linked websites or arbitrary
+    /// attachments. Some providers put links in a top-level detail envelope.
+    static func archiveMegaLinks(_ payload: [String: Any]) -> [MegaShareLink] {
+        let row = archiveDetailRow(payload)
+        var fields: [String] = []
+        for key in ["content", "description", "body", "title", "url"] {
+            fields.append(text(row[key]))
+        }
         let embed = row["embed"] as? [String: Any]
-        return megaFolderURLs(in: [text(row["content"]), text(embed?["url"]), text(embed?["description"])].joined(separator: "\n"))
+        for key in ["url", "description", "content", "title"] { fields.append(text(embed?[key])) }
+        var attachments = rows(row["attachments"]) + rows(payload["attachments"]) + rows(payload["previews"])
+        if let file = row["file"] as? [String: Any] { attachments.insert(file, at: 0) }
+        for file in attachments.prefix(256) {
+            for key in ["url", "link", "path", "name", "description", "content"] {
+                fields.append(text(file[key]))
+            }
+        }
+        var seen = Set<MegaShareLink>()
+        var links: [MegaShareLink] = []
+        for field in fields where !field.isEmpty {
+            for link in MegaShareLink.links(in: field) where seen.insert(link).inserted {
+                links.append(link)
+                if links.count == 20 { return links }
+            }
+        }
+        return links
     }
 
     // Fetch links only when the user requests the gallery. Never store their
     // decryption fragments in Post, Downloads, or synchronized metadata.
-    static func archiveMegaFolderLinks(session: URLSession, post: Post) async throws -> [URL] {
+    static func archiveMegaShareLinks(session: URLSession, post: Post) async throws -> [MegaShareLink] {
         guard let provider = post.providerKey, let route = archivePostRoute(post) else { throw APIError.invalidResponse }
         let endpoint = try url(origin(provider).absoluteString
             + "/api/v1/\(route.service)/user/\(route.user)/post/\(route.id)")
@@ -2758,7 +2767,7 @@ extension NativeProviderAPI {
         guard text(row["id"]) == route.id, archiveRowMatchesCreator(row, service: route.service, id: route.user) else {
             throw APIError.invalidResponse
         }
-        return archiveMegaLinks(row)
+        return archiveMegaLinks(payload)
     }
 
     static func archiveItems(_ payload: [String: Any], provider: Provider, immersive: Bool = false,
@@ -2767,7 +2776,9 @@ extension NativeProviderAPI {
         guard provider.isArchive else { return [] }
         let row = archiveDetailRow(payload)
         let service = text(row["service"]).lowercased(), user = text(row["user"])
-        let id = text(row["id"]), title = text(row["title"])
+        let id = text(row["id"])
+        let rawTitle = text(row["title"])
+        let title = MegaShareLink.links(in: rawTitle).isEmpty ? rawTitle : "Linked media"
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
         guard !service.isEmpty, !user.isEmpty, !id.isEmpty,
               [service, user, id].allSatisfy({
@@ -2796,7 +2807,7 @@ extension NativeProviderAPI {
         let pageURL = "\(prefix)/\(service)/user/\(user)/post/\(id)"
         let published = text(row["published"])
         let timestamp = dateFormatter.date(from: published)?.timeIntervalSince1970
-        let hasMegaFolder = !immersive && !videosOnly && !archiveMegaLinks(row).isEmpty
+        let hasMegaFolder = !immersive && !videosOnly && !archiveMegaLinks(payload).isEmpty
         var seen = Set<String>()
         var summarySeen = Set<String>()
         var summaries: [PostAttachmentSummary] = []
@@ -2819,7 +2830,7 @@ extension NativeProviderAPI {
             let attachmentID = "\(provider.rawValue):\(service):\(user):\(id):\(index)"
             if !immersive && !videosOnly && recognizedKind != "image",
                summarySeen.insert(media.absoluteString).inserted {
-                let filename = name.isEmpty ? media.lastPathComponent : (name as NSString).lastPathComponent
+                let filename = name.isEmpty || !MegaShareLink.links(in: name).isEmpty ? media.lastPathComponent : (name as NSString).lastPathComponent
                 let ext = (filename as NSString).pathExtension.lowercased()
                 let label = recognizedKind ?? (ext.isEmpty ? "file" : String(ext.prefix(12)))
                 summaries.append(PostAttachmentSummary(id: attachmentID, name: String(filename.prefix(240)), kind: label,
