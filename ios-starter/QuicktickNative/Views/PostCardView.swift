@@ -18,6 +18,7 @@ struct PostCardView: View {
     // Home owns its full-image cover so feed refreshes cannot unmount it.
     // Other callers (Downloads/Favorites) retain their local presentation.
     var onOpenFullImage: (() -> Void)?
+    @State private var showLinkedGallery = false
     @State private var comments = false
     @State private var resumeAfterComments = false
     @State private var tags = false
@@ -78,7 +79,7 @@ struct PostCardView: View {
         measuredHomeSize = size
     }
     private var playbackTaskID: String {
-        "\(store.inlinePlaybackID ?? ""): \(store.pausedPlaybackID ?? ""): \(store.isForeground): \(store.isStudioPresented): \(store.activeTab): \(offline ? "offline" : store.feedRevision.uuidString):\(store.isManualVisualScanRunning):\(autoplayVideos):\(skipVideoIntros):\(skipHavenIntros):\(skipHanimeIntros):\(mediaStreamRetry):\(manualPlaybackRequested)"
+        "\(store.inlinePlaybackID ?? ""): \(store.pausedPlaybackID ?? ""): \(store.isForeground): \(store.isStudioPresented): \(store.activeTab): \(offline ? "offline" : store.feedRevision.uuidString):\(store.isManualVisualScanRunning):\(autoplayVideos):\(skipVideoIntros):\(skipHavenIntros):\(skipHanimeIntros):\(mediaStreamRetry):\(manualPlaybackRequested):\(showLinkedGallery)"
     }
 
     var body: some View {
@@ -88,6 +89,9 @@ struct PostCardView: View {
     private var cardActions: some View {
         cardContent
             .contextMenu {
+                if !offline, NativeProviderAPI.archivePostRoute(post) != nil {
+                    Button("Check linked folders", systemImage: "folder") { openLinkedGallery() }
+                }
                 ForEach(creditedArtists.prefix(3), id: \.self) { artist in
                     Button {
                         store.preferArtist(artist, from: post)
@@ -111,6 +115,10 @@ struct PostCardView: View {
     private var cardPresentations: some View {
         cardActions
             .sheet(isPresented: $comments) { CommentsView(post: post) }
+            .fullScreenCover(isPresented: $showLinkedGallery) {
+                MegaGalleryView(post: linkedGalleryPost, offline: offline, manager: store.downloads)
+                    .environmentObject(store)
+            }
             .sheet(isPresented: $tags) { PostTagsView(post: post) }
             .fullScreenCover(isPresented: $hanimeBrowser) {
                 if let url = HanimeGeneratedAPI.watchURL(for: post) {
@@ -231,6 +239,7 @@ struct PostCardView: View {
                 // Images, comics and audio cards have no inline
                 // video player to reconcile on each global playback change.
                 guard !Task.isCancelled else { return }
+                guard !showLinkedGallery else { stopPlayback(); return }
                 guard post.isImmersiveMedia else { stopPlayback(); return }
                 guard store.inlinePlaybackID == post.stableID, store.activeTab == playbackTab, store.isForeground, !store.isStudioPresented, !store.isManualVisualScanRunning else { stopPlayback(); return }
                 guard autoplayVideos || manualPlaybackRequested else { stopPlayback(); return }
@@ -309,7 +318,7 @@ struct PostCardView: View {
                         .font(.system(size: 11, weight: .bold, design: .rounded))
                         .tracking(1.4).foregroundStyle(.white.opacity(0.85))
                     Text("·").foregroundStyle(AppTheme.secondaryLabel)
-                    Text(post.providerKey == .pawchive ? post.recommendationMediumLabel : (post.isAudio ? "Audio" : (post.isImmersiveMedia ? "Motion" : "Image")))
+                    Text(post.hasMegaFolder == true ? "Linked media" : (post.providerKey == .pawchive ? post.recommendationMediumLabel : (post.isAudio ? "Audio" : (post.isImmersiveMedia ? "Motion" : "Image"))))
                         .font(.caption).foregroundStyle(AppTheme.secondaryLabel)
                     Spacer()
                     Button { tags = true } label: {
@@ -340,7 +349,11 @@ struct PostCardView: View {
                     ActionIcon(title: "Like", symbol: store.favorites[post.stableID] == nil ? "heart" : "heart.fill", selected: store.favorites[post.stableID] != nil) { store.toggleFavorite(post) }
                     ActionIcon(title: "Less", symbol: "hand.thumbsdown") { store.less(post) }
                         .accessibilityIdentifier("dislike-\(post.stableID)")
-                    FeedDownloadControl(manager: store.downloads, post: post)
+                    if post.hasMegaFolder == true {
+                        ActionIcon(title: "Linked downloads", symbol: "folder") { openLinkedGallery() }
+                    } else {
+                        FeedDownloadControl(manager: store.downloads, post: post)
+                    }
                     ActionIcon(title: "Comments", symbol: "bubble.left") { comments = true }
                     }
                 }
@@ -354,7 +367,14 @@ struct PostCardView: View {
 
     @ViewBuilder private var media: some View {
         Group {
-            if post.isAudio, !post.previewImageURLs.isEmpty {
+            if post.type == "cloud" {
+                ZStack {
+                    AppTheme.gradient.opacity(0.20)
+                    Image(systemName: "folder")
+                        .font(.system(size: 60, weight: .light))
+                        .foregroundStyle(AppTheme.accent)
+                }
+            } else if post.isAudio, !post.previewImageURLs.isEmpty {
                 PosterView(post: post) { _ in }
             } else if post.isAudio {
                 ZStack {
@@ -485,7 +505,14 @@ struct PostCardView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if post.isAudio {
+            if post.hasMegaFolder == true {
+                Button(action: openLinkedGallery) {
+                    Label("Open media gallery", systemImage: "rectangle.stack")
+                        .font(.caption.weight(.semibold)).padding(12)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }.buttonStyle(.plain).padding(10)
+                    .accessibilityIdentifier("mega-gallery-\(post.stableID)")
+            } else if post.isAudio {
                 AudioPostPlayButton(audio: store.audio, post: post,
                                     manager: offline ? nil : store.downloads, labeled: !post.previewImageURLs.isEmpty)
                     .padding(10)
@@ -507,11 +534,10 @@ struct PostCardView: View {
                     } else { store.inlinePlaybackID = post.stableID }
                 } label: {
                     HStack(spacing: 8) {
-                        if preparing || waitingForPlayback { InfinityLoader(size: 24) }
-                        else { Image(systemName: playbackError != nil ? "arrow.clockwise" : requestedInlinePlayback ? "pause.fill" : "play.fill") }
-                        Text(playbackError != nil ? "Retry" : waitingForPlayback ? "Buffering · Pause" : requestedInlinePlayback ? "Pause" : "Play")
+                        Image(systemName: playbackError != nil ? "arrow.clockwise" : requestedInlinePlayback ? "pause.fill" : "play.fill")
+                        Text(playbackError != nil ? "Retry" : requestedInlinePlayback ? "Pause" : "Play")
                     }.font(.subheadline.weight(.semibold)).padding(12).frame(minHeight: 44).background(.ultraThinMaterial, in: Capsule())
-                }.disabled(preparing).buttonStyle(.plain).padding(10)
+                }.buttonStyle(.plain).padding(10)
                     .accessibilityIdentifier("inline-play-\(post.stableID)")
                     .accessibilityLabel(playbackError != nil ? "Retry media" : requestedInlinePlayback ? "Pause media" : "Play media")
                     .accessibilityValue(waitingForPlayback ? "Buffering" : playing ? "Playing" : "Paused")
@@ -524,7 +550,19 @@ struct PostCardView: View {
         }
     }
 
+    private var linkedGalleryPost: Post {
+        var source = post
+        source.hasMegaFolder = true
+        return source
+    }
+
+    private func openLinkedGallery() {
+        store.players.pauseAll()
+        showLinkedGallery = true
+    }
+
     private func openMediaFullscreen() {
+        if post.hasMegaFolder == true { openLinkedGallery(); return }
         if post.providerKey == .nhentai { readingManga = true; return }
         if post.type.lowercased() == "video" || isWebsitePost {
             if player != nil && introReady { store.fullScreenPlaybackID = post.stableID }
@@ -566,7 +604,7 @@ struct PostCardView: View {
                 return
             }
             if offline {
-                try await store.players.prepareLocalPlayback(key: post.stableID, url: url)
+                try await store.players.prepareLocalPlayback(key: post.stableID, url: url, owner: playbackOwner)
                 guard !Task.isCancelled, store.inlinePlaybackID == post.stableID,
                       store.activeTab == playbackTab, store.isForeground else { return }
             }

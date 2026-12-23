@@ -196,7 +196,7 @@ final class PlayerPool: ObservableObject {
         let asset = mediaHeaders.isEmpty ? AVURLAsset(url: url)
             : AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": mediaHeaders])
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = 3
+        item.preferredForwardBufferDuration = VideoStartupPolicy.forwardBufferDuration(url)
         let player = AVPlayer(playerItem: item)
         if Self.isLocalHLSPackage(url) {
             player.appliesMediaSelectionCriteriaAutomatically = false
@@ -215,7 +215,10 @@ final class PlayerPool: ObservableObject {
     }
 
     /// Never select a rendition outside the local HLS cache during offline playback.
-    func prepareLocalPlayback(key: String, url: URL) async throws {
+    func prepareLocalPlayback(key: String, url: URL, owner: String? = nil) async throws {
+        // A newly selected downloaded item must not inherit a cached playhead.
+        // Pause/resume of the same visible selection still preserves position.
+        if let owner, activeKey != key || activeOwner != owner { release(key) }
         guard Self.isLocalHLSPackage(url) else { return }
         let player = player(for: key, url: url)
         guard let item = player.currentItem, let asset = item.asset as? AVURLAsset else {

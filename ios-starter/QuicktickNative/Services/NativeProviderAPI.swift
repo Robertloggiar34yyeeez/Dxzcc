@@ -2722,6 +2722,45 @@ extension NativeProviderAPI {
         return CommentPage(items: items, available: true, message: nil)
     }
 
+    /// Recognize complete public MEGA folder links in source HTML/text, including
+    /// legacy links. Never treat a folder page as a direct media URL.
+    static func megaFolderURLs(in raw: String) -> [URL] {
+        let body = String(raw.prefix(65_536))
+        let pattern = #"(?i)https://(?:www\.)?mega\.(?:nz|co\.nz)/(?:folder/[A-Za-z0-9_-]{8}#[A-Za-z0-9_-]{22}(?:/(?:folder|file)/[A-Za-z0-9_-]{8})?|#F![A-Za-z0-9_-]{8}![A-Za-z0-9_-]{22})(?![A-Za-z0-9_/-])"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        var seen = Set<URL>()
+        return regex.matches(in: body, range: NSRange(body.startIndex..., in: body)).prefix(20).compactMap { match in
+            guard let range = Range(match.range, in: body),
+                  let components = URLComponents(string: String(body[range])),
+                  components.scheme?.lowercased() == "https",
+                  ["mega.nz", "www.mega.nz", "mega.co.nz", "www.mega.co.nz"].contains(components.host?.lowercased() ?? ""),
+                  components.user == nil, components.password == nil, components.port == nil,
+                  components.query == nil, let link = components.url,
+                  seen.insert(link).inserted else { return nil }
+            return link
+        }
+    }
+
+    private static func archiveMegaLinks(_ row: [String: Any]) -> [URL] {
+        let embed = row["embed"] as? [String: Any]
+        return megaFolderURLs(in: [text(row["content"]), text(embed?["url"]), text(embed?["description"])].joined(separator: "\n"))
+    }
+
+    // Fetch links only when the user requests the gallery. Never store their
+    // decryption fragments in Post, Downloads, or synchronized metadata.
+    static func archiveMegaFolderLinks(session: URLSession, post: Post) async throws -> [URL] {
+        guard let provider = post.providerKey, let route = archivePostRoute(post) else { throw APIError.invalidResponse }
+        let endpoint = try url(origin(provider).absoluteString
+            + "/api/v1/\(route.service)/user/\(route.user)/post/\(route.id)")
+        let bytes = try await data(session: session, url: endpoint, provider: provider, headers: archiveAcceptHeaders)
+        guard let payload = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw APIError.invalidResponse }
+        let row = archiveDetailRow(payload)
+        guard text(row["id"]) == route.id, archiveRowMatchesCreator(row, service: route.service, id: route.user) else {
+            throw APIError.invalidResponse
+        }
+        return archiveMegaLinks(row)
+    }
+
     static func archiveItems(_ payload: [String: Any], provider: Provider, immersive: Bool = false,
                              videosOnly: Bool = false, locallyMatching: [String] = [],
                              dateFormatter: ISO8601DateFormatter = ISO8601DateFormatter()) -> [Post] {
@@ -2757,6 +2796,7 @@ extension NativeProviderAPI {
         let pageURL = "\(prefix)/\(service)/user/\(user)/post/\(id)"
         let published = text(row["published"])
         let timestamp = dateFormatter.date(from: published)?.timeIntervalSince1970
+        let hasMegaFolder = !immersive && !videosOnly && !archiveMegaLinks(row).isEmpty
         var seen = Set<String>()
         var summarySeen = Set<String>()
         var summaries: [PostAttachmentSummary] = []
@@ -2830,6 +2870,16 @@ extension NativeProviderAPI {
         if let index = limited.firstIndex(where: { $0.type == "image" }) ?? limited.indices.first {
             let siblings = summaries.filter { $0.id != limited[index].stableID }
             if !siblings.isEmpty { limited[index].attachmentSummaries = siblings }
+            if hasMegaFolder { limited[index].hasMegaFolder = true }
+        } else if hasMegaFolder {
+            var post = Post(key: "\(provider.rawValue):\(service):\(user):\(id):cloud",
+                            id: id, provider: provider.rawValue, tags: tags, pageUrl: pageURL, type: "cloud")
+            post.caption = title
+            post.creator = author
+            post.category = service
+            post.createdAt = timestamp
+            post.hasMegaFolder = true
+            if locallyMatching.allSatisfy({ containsKeyword($0, in: post) }) { limited.append(post) }
         }
         return limited
     }

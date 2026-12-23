@@ -934,17 +934,6 @@ private struct ImmersiveItemView: View {
                     }.background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12)).padding()
                 }
             }
-            .overlay {
-                if active, post.isImmersiveMedia, (!ready || !introReady || waitingForPlayback), gifURL == nil, error == nil {
-                    VStack(spacing: 5) {
-                        InfinityLoader(size: 44)
-                        Text(waitingForPlayback && ready ? "Buffering video" : "Loading media")
-                            .font(.caption2.weight(.medium)).foregroundStyle(.white.opacity(0.82))
-                    }
-                    .padding(14).background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 17))
-                    .allowsHitTesting(false)
-                }
-            }
             .clipped()
         }
         .sheet(isPresented: $showComments) { CommentsView(post: post) }
@@ -1010,7 +999,7 @@ private struct ImmersiveItemView: View {
                         // An additional resume seek races with the 10-second
                         // Pornhub seek and can bounce the clip back to 0:00.
                         let skippingIntro = shouldSkipIntro
-                        if let resume = PlaybackPosition.resume(store.resumePosition(post.stableID), duration: length),
+                        if !offline, let resume = PlaybackPosition.resume(store.resumePosition(post.stableID), duration: length),
                            (!skippingIntro || (post.providerKey == .hanime && resume > VideoIntroPolicy.startTime(duration: length, enabled: true, provider: post.provider) + 2)),
                            abs(seconds - resume) > 2 {
                             player.seek(to: CMTime(seconds: resume, preferredTimescale: 600), toleranceBefore: CMTime(seconds: 0.25, preferredTimescale: 600), toleranceAfter: CMTime(seconds: 0.25, preferredTimescale: 600), completionHandler: { _ in })
@@ -1160,7 +1149,7 @@ private struct ImmersiveItemView: View {
             guard !Task.isCancelled, active, presentationActive, store.isForeground, !store.isManualVisualScanRunning else { return }
             if post.type.lowercased() == "gif" { gifURL = url; return }
             if offline {
-                try await store.players.prepareLocalPlayback(key: post.stableID, url: url)
+                try await store.players.prepareLocalPlayback(key: post.stableID, url: url, owner: playbackOwner)
                 guard !Task.isCancelled, active, presentationActive, store.isForeground else { return }
             }
             introReady = !shouldSkipIntro

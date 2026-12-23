@@ -29,6 +29,8 @@ struct DownloadRecord: Codable, Identifiable, Hashable, Sendable {
     /// Retain the canonical provider post URL for signed-media retries.
     /// Older saved catalogs decode this optional field as nil.
     var pageURL: String?
+    /// Association with the originating post, without the cloud share link/key.
+    var linkedPostKey: String?
     /// Only set after a successful HLS task and explicit offline-cache validation.
     var offlineHLSVerified: Bool?
     var offlineHLSValidationVersion: Int?
@@ -105,6 +107,10 @@ struct DownloadRecord: Codable, Identifiable, Hashable, Sendable {
         var post = Post(key: key, id: postID, provider: provider, tags: tags, mediaUrl: media.absoluteString,
                         previewUrl: type == "image" ? media.absoluteString : thumbnail, thumbUrl: thumbnail, type: type)
         post.caption = title
+        if linkedPostKey != nil, let pageURL {
+            post.hasMegaFolder = true
+            post.pageUrl = pageURL
+        }
         post.width = mediaWidth
         post.height = mediaHeight
         return post

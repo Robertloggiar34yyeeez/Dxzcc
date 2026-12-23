@@ -773,6 +773,10 @@ actor QuicktickAPIClient {
         return url
     }
 
+    func archiveMegaFolderLinks(for post: Post) async throws -> [URL] {
+        try await NativeProviderAPI.archiveMegaFolderLinks(session: session, post: post)
+    }
+
     func resolveMedia(_ post: Post, hanimeVariant: Int = 0, refreshArchive: Bool = false) async throws -> ResolvedMedia {
         if let provider = post.providerKey, provider.isArchive {
             // Relative archive files may need the CDN server advertised only

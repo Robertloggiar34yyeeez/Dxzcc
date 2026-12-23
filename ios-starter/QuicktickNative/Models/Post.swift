@@ -39,6 +39,14 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
     var type: String = ""
     var embedUrl: String? = nil
     var attachmentSummaries: [PostAttachmentSummary]? = nil
+    /// Only a marker is persisted; the shared folder URL may contain a private key.
+    var hasMegaFolder: Bool? = nil
+
+    var linkedMediaGroupID: String? {
+        guard hasMegaFolder == true, let route = NativeProviderAPI.archivePostRoute(self),
+              let provider = providerKey else { return nil }
+        return "\(provider.rawValue):\(route.service):\(route.user):\(route.id)"
+    }
     /// Optional provider-advertised native-compatible playback alternative.
     /// Keep mediaUrl as the original for downloads and sharing.
     var nativeVideoURL: String? = nil
@@ -264,7 +272,7 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case key, id, provider, score, tags, mediaUrl, previewUrl, thumbUrl, pageUrl, type, embedUrl, width, height, caption, creator, category, createdAt
-        case seriesID, seriesTitle, seriesPosterURL, episodePosterURL, episodeCoverURL, attachmentSummaries, contentRating, nativeVideoURL
+        case seriesID, seriesTitle, seriesPosterURL, episodePosterURL, episodeCoverURL, attachmentSummaries, contentRating, nativeVideoURL, hasMegaFolder
     }
 
     init(key: String, id: String, provider: String, score: Double = 0, tags: [String] = [], mediaUrl: String = "", previewUrl: String = "", thumbUrl: String = "", pageUrl: String = "", type: String = "", embedUrl: String? = nil) {
@@ -289,6 +297,7 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
         embedUrl = try c.decodeIfPresent(String.self, forKey: .embedUrl)
         attachmentSummaries = try? c.decode([PostAttachmentSummary].self, forKey: .attachmentSummaries)
         nativeVideoURL = try? c.decode(String.self, forKey: .nativeVideoURL)
+        hasMegaFolder = try? c.decode(Bool.self, forKey: .hasMegaFolder)
         width = try? c.decode(Double.self, forKey: .width); height = try? c.decode(Double.self, forKey: .height)
         caption = try? c.decode(String.self, forKey: .caption); creator = try? c.decode(String.self, forKey: .creator); category = try? c.decode(String.self, forKey: .category); createdAt = try? c.decode(Double.self, forKey: .createdAt)
         seriesID = try? c.decode(String.self, forKey: .seriesID)

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Local-only search for saved media. Every word must match somewhere in the
 /// title, provider, creator, tags or ID; underscores and case are normalized.
@@ -235,6 +236,9 @@ private struct DownloadContent: View {
     // the large scroll container redraws when its catalog actually changes.
     let manager: DownloadManager
     @State private var catalogRecords: [DownloadRecord] = []
+    @State private var importPicker = false
+    @State private var importInProgress = false
+    @State private var importNotice: String?
     var scrollToTopRevision = 0
     var onImmersiveChange: (Bool) -> Void = { _ in }
     @State private var immersive = false
@@ -369,6 +373,19 @@ private struct DownloadContent: View {
                     .padding(.top, 2)
                     .padding(.horizontal, AppTheme.contentMargin)
                     .id("downloads-feed-top")
+                    Button { importPicker = true } label: {
+                        Label(importInProgress ? "Importing files…" : "Import files", systemImage: "square.and.arrow.down")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(importInProgress)
+                    .padding(.horizontal, AppTheme.contentMargin)
+                    .accessibilityIdentifier("downloads-import-files")
+                    if let importNotice {
+                        Text(importNotice).font(.caption).foregroundStyle(AppTheme.secondaryLabel)
+                            .padding(.horizontal, AppTheme.contentMargin)
+                    }
                     CollectionSearchField(text: $searchText, placeholder: "Search downloads",
                                           identifier: "downloads-search", isSearching: searching)
                         .padding(.horizontal, AppTheme.contentMargin)
@@ -540,6 +557,29 @@ private struct DownloadContent: View {
                     }
                     .disabled(filteredRecords.isEmpty)
                     .accessibilityIdentifier("downloads-select")
+                }
+            }
+            .fileImporter(isPresented: $importPicker, allowedContentTypes: [.movie, .audio, .image, .gif],
+                          allowsMultipleSelection: true) { result in
+                switch result {
+                case .success(let urls):
+                    guard !urls.isEmpty, !importInProgress else { return }
+                    importInProgress = true; importNotice = nil
+                    Task { @MainActor in
+                        var count = 0
+                        var failures = 0
+                        for url in urls.prefix(50) {
+                            do { try await manager.importLocalMedia(url); count += 1 }
+                            catch { failures += 1 }
+                        }
+                        importInProgress = false
+                        let skipped = max(0, urls.count - 50)
+                        importNotice = "\(count) imported" +
+                            (failures > 0 ? " · \(failures) unsupported or incomplete" : "") +
+                            (skipped > 0 ? " · \(skipped) not selected (50-file limit)" : "")
+                        if count > 0 { selectedProviderID = nil; searchText = "" }
+                    }
+                case .failure: importNotice = "The selected files could not be opened."
                 }
             }
             .fullScreenCover(isPresented: $rhythm) { RhythmSessionView(posts: localPosts, offline: true) }

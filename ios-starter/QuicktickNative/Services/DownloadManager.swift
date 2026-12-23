@@ -195,6 +195,7 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
     }
     #endif
     func download(_ post: Post, refreshSource: Bool = false, hanimeVariant: Int = 0) {
+        guard post.type != "cloud" else { return }
         let key = post.stableID
         let existing = records.first(where: { $0.key == key })
         guard !metadataFailed, tasks[key] == nil, preparing[key] == nil, !deleting.contains(key),
@@ -467,6 +468,115 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
             try? FileManager.default.removeItem(at: URL(fileURLWithPath: oldPath))
         }
         onCompleted?(post)
+    }
+
+    /// Persist only a completed, SDK-verified transfer, never the temporary
+    /// local HTTP stream or the shared link's decryption key.
+    func linkedMedia(for post: Post) -> [DownloadRecord] {
+        guard let group = post.linkedMediaGroupID else { return [] }
+        return records.filter { $0.linkedPostKey == group && $0.offlinePost != nil }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    func saveMegaMedia(_ source: URL, item: MegaGalleryItem, for post: Post) async throws {
+        guard let group = post.linkedMediaGroupID, item.id.hasPrefix(group + ":mega:") else { throw APIError.invalidResponse }
+        try await saveLocalMedia(source, item: item, post: post, group: group)
+    }
+
+    /// The Files picker grants temporary read permission. Copy the real file
+    /// into a private staging directory before verification and catalog commit.
+    func importLocalMedia(_ source: URL) async throws {
+        let ext = source.pathExtension.lowercased()
+        guard source.isFileURL, let kind = MegaGalleryItem.kind(for: ext) else {
+            throw APIError.server("Choose a supported video, audio, image or GIF file.")
+        }
+        let key = "local:" + UUID().uuidString
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent("quicktick-import-" + UUID().uuidString, isDirectory: true)
+        let copy = staging.appendingPathComponent("media." + ext)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        let size = try await Task.detached(priority: .utility) { () -> Int64 in
+            let scoped = source.startAccessingSecurityScopedResource()
+            defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+            let info = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard info.isRegularFile == true, info.isSymbolicLink != true,
+                  let count = info.fileSize, count > 0, Int64(count) <= 2 * 1024 * 1024 * 1024 else {
+                throw APIError.server("Choose a regular file smaller than 2 GB.")
+            }
+            if ["image", "gif"].contains(kind), count > 30 * 1024 * 1024 {
+                throw APIError.server("Images and GIFs must be smaller than 30 MB.")
+            }
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: source, to: copy)
+            return Int64(count)
+        }.value
+        try Task.checkCancellation()
+        let item = MegaGalleryItem(id: key, name: String(source.lastPathComponent.prefix(240)),
+            kind: kind, fileExtension: ext, size: size, handle: nil)
+        let post = Post(key: key, id: key, provider: "local", type: kind)
+        try await saveLocalMedia(copy, item: item, post: post, group: nil)
+    }
+
+    private func saveLocalMedia(_ source: URL, item: MegaGalleryItem, post: Post, group: String?) async throws {
+        guard !metadataFailed, !deleting.contains(item.id),
+              verifying.insert(item.id).inserted else { throw APIError.invalidResponse }
+        defer { verifying.remove(item.id) }
+        if records.contains(where: { $0.key == item.id && $0.offlinePost != nil }) { return }
+        guard source.isFileURL, item.size > 0,
+              let bytes = await DownloadSizeReader.shared.bytes(at: source), bytes == item.size else {
+            throw APIError.server("The downloaded file is incomplete.")
+        }
+        let ext = item.fileExtension
+        guard MegaGalleryItem.kind(for: ext) == item.kind else { throw APIError.invalidResponse }
+        if item.kind == "video" {
+            guard await Self.verifyStandaloneVideo(source) else {
+                throw APIError.server("This video is not playable with the native iOS player.")
+            }
+        } else if item.kind == "audio" {
+            let asset = AVURLAsset(url: source)
+            guard (try? await asset.load(.isPlayable)) == true,
+                  let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty else {
+                throw APIError.server("This audio format is not playable on iOS.")
+            }
+        } else {
+            guard let image = CGImageSourceCreateWithURL(source as CFURL, nil),
+                  CGImageSourceGetCount(image) > 0,
+                  CGImageSourceGetStatus(image) == .statusComplete else {
+                throw APIError.server("This image is incomplete or unsupported.")
+            }
+        }
+        let dimensions: CGSize?
+        if item.kind == "audio" { dimensions = nil }
+        else { dimensions = await Self.localMediaDimensions(source, type: item.kind) }
+        try Task.checkCancellation()
+        let directory = root.appendingPathComponent(Self.safeName(item.id), isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let destination = directory.appendingPathComponent("media-" + UUID().uuidString + "." + ext)
+        try FileManager.default.moveItem(at: source, to: destination)
+        var keep = false
+        defer { if !keep { try? FileManager.default.removeItem(at: destination) } }
+        let previous = records.first { $0.key == item.id }
+        var record = DownloadRecord(key: item.id, provider: post.provider, postID: post.id,
+            title: item.name, tags: post.tags, thumbnailRemoteURL: "",
+            localMediaPath: destination.path, kind: .file, state: .complete,
+            progress: 1, createdAt: .now)
+        record.mediaType = item.kind
+        record.fileSize = bytes
+        record.pageURL = group == nil ? nil : post.pageUrl
+        record.linkedPostKey = group
+        if item.kind == "video" { record.videoValidationVersion = DownloadRecord.standaloneVideoValidationVersion }
+        if let dimensions { record.mediaWidth = Double(dimensions.width); record.mediaHeight = Double(dimensions.height) }
+        upsert(record)
+        guard !metadataFailed else {
+            records.removeAll { $0.key == item.id }
+            if let previous { records = Self.newestFirst(records + [previous]) }
+            catalogDidChange.send()
+            throw APIError.server("QuickTick couldn’t save this file to Downloads.")
+        }
+        keep = true
+        if let previousPath = previous?.localMediaPath,
+           previousPath.hasPrefix(directory.path + "/"), previousPath != destination.path {
+            try? FileManager.default.removeItem(atPath: previousPath)
+        }
     }
 
     func retry(_ record: DownloadRecord) {

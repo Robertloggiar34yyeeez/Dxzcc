@@ -30,6 +30,8 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           xcodebuild -version
+      - name: Prepare pinned MEGA SDK and dependency manifest
+        run: bash scripts/prepare-mega-sdk.sh
       - name: Validate app Swift syntax and Xcode project
         shell: bash
         run: |

@@ -421,6 +421,31 @@ private final class RateLimitProtocol: URLProtocol, @unchecked Sendable {
 }
 
 final class NativeProviderAPITests: XCTestCase {
+    func testMegaFolderMarkerDoesNotPersistTheShareKeyOrOfferFakeVideo() throws {
+        let link = "https://mega.nz/folder/AbCd1234#abcdefghijklmnopqrstuv"
+        let legacy = "https://mega.co.nz/#F!AbCd1234!abcdefghijklmnopqrstuv"
+        let body = "<a href=\"\(link)\">Shared folder</a> \(legacy) \(link)"
+        XCTAssertEqual(NativeProviderAPI.megaFolderURLs(in: body).count, 2)
+        XCTAssertTrue(NativeProviderAPI.megaFolderURLs(in: "https://mega.nz.evil.test/folder/AbCd1234#abcdefghijklmnopqrstuv").isEmpty)
+        XCTAssertTrue(NativeProviderAPI.megaFolderURLs(in: "https://mega.nz/folder/AbCd1234").isEmpty)
+        var row: [String: Any] = ["id": "110", "service": "fanbox", "user": "42",
+                                  "title": "Media folder", "content": body]
+        let cloud = try XCTUnwrap(NativeProviderAPI.archiveItems(row, provider: .pawchive).first)
+        XCTAssertEqual(cloud.type, "cloud")
+        XCTAssertTrue(cloud.mediaUrl.isEmpty)
+        XCTAssertFalse(cloud.isImmersiveMedia)
+        XCTAssertEqual(cloud.linkedMediaGroupID, "pawchive:fanbox:42:110")
+        XCTAssertTrue(NativeProviderAPI.archiveItems(row, provider: .pawchive, immersive: true).isEmpty)
+        row["file"] = ["name": "cover.jpg", "path": "/ab/cd.jpg"]
+        let cover = try XCTUnwrap(NativeProviderAPI.archiveItems(row, provider: .pawchive).first)
+        XCTAssertEqual(cover.type, "image")
+        XCTAssertEqual(cover.hasMegaFolder, true)
+        XCTAssertEqual(cover.linkedMediaGroupID, cloud.linkedMediaGroupID)
+        let encoded = try JSONEncoder().encode(cover)
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("abcdefghijklmnopqrstuv"))
+        XCTAssertEqual(try JSONDecoder().decode(Post.self, from: encoded).hasMegaFolder, true)
+    }
+
     func testArchiveCreatorDisplayNameUsesExactIdentityWithoutChangingSearchRoute() async throws {
         let (api, session) = client(); defer { session.invalidateAndCancel() }
         NativeProviderProtocol.log.reset()

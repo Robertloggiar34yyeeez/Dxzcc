@@ -2,6 +2,34 @@ import XCTest
 @testable import QuicktickNative
 
 final class PersistenceTests: XCTestCase {
+    @MainActor func testImportAcceptsRealLocalVideoAndRejectsRenamedInvalidFile() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let fake = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: dir); try? FileManager.default.removeItem(at: fake) }
+        let manager = DownloadManager(resolver: MediaResolver(api: QuicktickAPIClient()), directory: dir)
+        try Data([1, 2, 3]).write(to: fake)
+        do {
+            try await manager.importLocalMedia(fake)
+            XCTFail("Invalid video must not become a completed download")
+        } catch { XCTAssertTrue(manager.records.isEmpty) }
+        let posts = try await UITestMediaFactory.shared.posts(sort: "recommended")
+        let fixture = try XCTUnwrap(posts.first(where: { $0.type == "video" }))
+        let url = try XCTUnwrap(URL(string: fixture.mediaUrl))
+        try await manager.importLocalMedia(url)
+        let record = try XCTUnwrap(manager.records.first)
+        XCTAssertEqual(record.state, .complete)
+        XCTAssertEqual(record.provider, "local")
+        XCTAssertEqual(record.offlinePost?.type, "video")
+        XCTAssertNotEqual(record.localMediaPath, url.path)
+        XCTAssertNotNil(record.exportURL)
+        let restored = DownloadManager(resolver: MediaResolver(api: QuicktickAPIClient()), directory: dir)
+        XCTAssertEqual(restored.records.first?.offlinePost?.stableID, record.key)
+        XCTAssertEqual(MegaGalleryItem.kind(for: "GIF"), "gif")
+        XCTAssertEqual(MegaGalleryItem.kind(for: "wav"), "audio")
+        XCTAssertEqual(MegaGalleryItem.kind(for: "png"), "image")
+        XCTAssertNil(MegaGalleryItem.kind(for: "zip"))
+    }
+
     func testVideoAudioMixPreservesPiPMuteAndRestoresVolume() {
         XCTAssertEqual(VideoAudioMix.feedScale(audioPlaying: true, floatingVideo: false, muteFeed: false), 0.25)
         XCTAssertEqual(VideoAudioMix.feedScale(audioPlaying: false, floatingVideo: false, muteFeed: false), 1)
