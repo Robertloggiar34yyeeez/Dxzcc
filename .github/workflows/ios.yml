@@ -22,6 +22,9 @@ jobs:
     # Use the standard macOS 26 ARM image, with the same pinned Xcode below.
     runs-on: macos-26
     timeout-minutes: 180
+    env:
+      # App registration key is bundled in the IPA (not a user's account key).
+      QUICKTICK_MEGA_APP_KEY: ${{ vars.QUICKTICK_MEGA_APP_KEY }}
     steps:
       - uses: actions/checkout@v5
       - name: Select Xcode 26.3 toolchain
@@ -177,7 +180,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p logs
-          xcodebuild -project ios-starter/QuicktickNative.xcodeproj -scheme QuicktickNative -configuration Release -destination 'generic/platform=iOS' -archivePath build/QuicktickNative.xcarchive -clonedSourcePackagesDirPath "$QUICKTICK_SPM_DIR" -disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES=YES archive 2>&1 | tee logs/xcodebuild-archive.txt
+          xcodebuild -project ios-starter/QuicktickNative.xcodeproj -scheme QuicktickNative -configuration Release -destination 'generic/platform=iOS' -archivePath build/QuicktickNative.xcarchive -clonedSourcePackagesDirPath "$QUICKTICK_SPM_DIR" -disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES=YES QUICKTICK_MEGA_APP_KEY="$QUICKTICK_MEGA_APP_KEY" archive 2>&1 | tee logs/xcodebuild-archive.txt
       - name: Package unsigned IPA from verified Xcode archive
         id: ipa-package
         shell: bash
@@ -205,7 +208,7 @@ jobs:
             -clonedSourcePackagesDirPath "$QUICKTICK_SPM_DIR" -disableAutomaticPackageResolution \
             CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual \
             'OTHER_SWIFT_FLAGS=$(inherited) -Xcc -DHAVE_LIBUV -Xcc -DENABLE_CHAT -Xfrontend -warn-long-expression-type-checking=250 -Xfrontend -warn-long-function-bodies=500' \
-            -parallel-testing-enabled NO build-for-testing 2>&1 | tee logs/xcodebuild-preflight.txt
+            QUICKTICK_MEGA_APP_KEY="$QUICKTICK_MEGA_APP_KEY" -parallel-testing-enabled NO build-for-testing 2>&1 | tee logs/xcodebuild-preflight.txt
       - name: Native unit tests gate
         shell: bash
         run: |

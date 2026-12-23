@@ -2899,13 +2899,43 @@ extension NativeProviderAPI {
     // metadata from the file records that name each attachment's CDN server.
     static func archiveDetailRow(_ payload: [String: Any]) -> [String: Any] {
         guard var post = payload["post"] as? [String: Any] else { return payload }
-        let files = rows(payload["attachments"]) + rows(payload["previews"])
-        func merged(_ file: [String: Any]) -> [String: Any] {
-            guard let match = files.first(where: { text($0["path"]) == text(file["path"]) }) else { return file }
-            return file.merging(match) { _, advertised in advertised }
+        let originals = rows(payload["attachments"])
+        func identity(_ file: [String: Any]) -> String? {
+            let raw = text(file["path"])
+            guard !raw.isEmpty else { return nil }
+            let path = URLComponents(string: raw)?.percentEncodedPath ?? raw
+            if path.hasPrefix("/data/") { return String(path.dropFirst(5)) }
+            if path.hasPrefix("data/") { return "/" + String(path.dropFirst(5)) }
+            return path
         }
-        if let file = post["file"] as? [String: Any] { post["file"] = merged(file) }
-        post["attachments"] = rows(post["attachments"]).map(merged)
+        let metadata = originals + rows(payload["previews"])
+        func merged(_ file: [String: Any]) -> [String: Any] {
+            guard let key = identity(file),
+                  let match = metadata.first(where: { identity($0) == key }) else { return file }
+            var result = file.merging(match) { _, advertised in advertised }
+            // Keep the original file path, including any signed query. The
+            // envelope may use a different spelling of the same relative path.
+            if let raw = file["path"] as? String,
+               let original = URLComponents(string: raw), original.scheme != nil || original.query != nil {
+                result["path"] = raw
+            }
+            return result
+        }
+        var seen = Set<String>()
+        if let file = post["file"] as? [String: Any] {
+            let main = merged(file)
+            post["file"] = main
+            if let key = identity(main) { seen.insert(key) }
+        }
+        // Preserve the nested attachment indices. Append originals that
+        // exist only in the outer envelope, not preview-only metadata.
+        var attachments = rows(post["attachments"]).map(merged)
+        for file in attachments { if let key = identity(file) { seen.insert(key) } }
+        for file in originals {
+            guard let key = identity(file), seen.insert(key).inserted else { continue }
+            attachments.append(file)
+        }
+        post["attachments"] = attachments
         return post
     }
 
@@ -2919,7 +2949,7 @@ extension NativeProviderAPI {
         guard text(row["id"]) == route.id, archiveRowMatchesCreator(row, service: route.service, id: route.user) else {
             throw APIError.invalidResponse
         }
-        let items = archiveItems(row, provider: provider)
+        let items = archiveItems(payload, provider: provider)
         // A changed CDN host must not change the selected attachment. Match
         // the original file path before considering the stable attachment key.
         let match: Post?
@@ -2939,6 +2969,15 @@ extension NativeProviderAPI {
               !path.isEmpty, !path.contains("\\"),
               !path.contains("..") else { return nil }
         guard let domain = provider.archiveDomain else { return nil }
+        func advertisedHost() -> String? {
+            guard !server.isEmpty else { return nil }
+            let address = server.contains("://") ? server : "https://" + server
+            guard let cdn = URL(string: address), cdn.scheme == "https", cdn.user == nil,
+                  cdn.password == nil, cdn.port == nil, let host = cdn.host?.lowercased(),
+                  host == domain || host.hasSuffix("." + domain),
+                  ["", "/", "/data", "/data/"].contains(cdn.path), cdn.query == nil, cdn.fragment == nil else { return nil }
+            return host
+        }
         var suffix = path
         if let parsed = URL(string: path), parsed.scheme != nil {
             guard parsed.scheme == "https", parsed.user == nil, parsed.password == nil, parsed.port == nil,
@@ -2946,6 +2985,12 @@ extension NativeProviderAPI {
                   host == domain || host.hasSuffix("." + domain) else { return nil }
             // Repair website-host URLs created by the first Pawchive adapter.
             // Preserve explicit first-party CDN locations and query strings.
+            if !thumbnail, host == domain, parsed.path.hasPrefix("/data/"), !server.isEmpty {
+                guard let advertised = advertisedHost() else { return nil }
+                var fixed = URLComponents(url: parsed, resolvingAgainstBaseURL: false)
+                fixed?.host = advertised
+                return fixed?.url
+            }
             if provider == .pawchive, host == domain, parsed.path.hasPrefix("/data/") {
                 var fixed = URLComponents(url: parsed, resolvingAgainstBaseURL: false)
                 fixed?.host = "file.pawchive.pw"
@@ -2959,10 +3004,7 @@ extension NativeProviderAPI {
         let base: String
         if thumbnail { base = "https://img.\(domain)/thumbnail/data" }
         else if !server.isEmpty {
-            guard let cdn = URL(string: server), cdn.scheme == "https", cdn.user == nil,
-                  cdn.password == nil, cdn.port == nil, let host = cdn.host?.lowercased(),
-                  host == domain || host.hasSuffix("." + domain),
-                  ["", "/", "/data", "/data/"].contains(cdn.path), cdn.query == nil, cdn.fragment == nil else { return nil }
+            guard let host = advertisedHost() else { return nil }
             base = "https://\(host)/data"
         } else { base = provider == .pawchive ? "https://file.pawchive.pw/data" : "https://\(domain)/data" }
         return URL(string: base + suffix)

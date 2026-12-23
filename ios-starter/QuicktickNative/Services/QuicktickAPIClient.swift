@@ -82,7 +82,7 @@ struct ArchiveCreator: Codable, Sendable {
                       avatarURL: provider.flatMap { avatarURL(for: $0) })
     }
 
-    static func popular(in entries: [ArchiveCreator], provider: Provider) -> [TagSuggestion] {
+    static func popular(in entries: [ArchiveCreator], provider: Provider?) -> [TagSuggestion] {
         let ranked = entries.sorted { left, right in
             if left.favorites != right.favorites { return left.favorites > right.favorites }
             return left.reference < right.reference
@@ -238,6 +238,7 @@ actor QuicktickAPIClient {
     private var archivePageTasks: [String: Task<PostPage, Error>] = [:]
     private var archiveCreators: [Provider: (entries: [ArchiveCreator], modified: Date)] = [:]
     private var archiveCreatorTasks: [Provider: Task<[ArchiveCreator], Error>] = [:]
+    private var archiveDirectoryDenials: [Provider: (code: Int, until: Date)] = [:]
 
     init(baseURL: URL? = QuicktickAPIClient.configuredBaseURL(), session: URLSession = .shared, credentials: ProviderCredentials = ProviderCredentials(), cloudSyncEnabled: Bool = false) {
         self.credentials = credentials
@@ -723,36 +724,80 @@ actor QuicktickAPIClient {
     }
 
     private func cachedCreators(for provider: Provider) -> [ArchiveCreator] {
-        archiveCreators[provider]?.entries ?? []
-    }
-
-    private func creators(for provider: Provider) async throws -> [ArchiveCreator] {
-        let freshFor: TimeInterval = 3 * 86_400
-        let now = Date()
-        if let cached = archiveCreators[provider], now.timeIntervalSince(cached.modified) < freshFor {
-            return cached.entries
-        }
-        if let running = archiveCreatorTasks[provider] { return try await running.value }
-        if archiveCreators[provider] == nil,
-           let file = creatorCacheURL(for: provider),
+        if let saved = archiveCreators[provider] { return saved.entries }
+        if let file = creatorCacheURL(for: provider),
            let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
            let modified = attributes[.modificationDate] as? Date,
-           now.timeIntervalSince(modified) < freshFor,
            let data = try? Data(contentsOf: file),
            let cached = try? JSONDecoder().decode([ArchiveCreator].self, from: data), !cached.isEmpty {
             archiveCreators[provider] = (cached, modified)
             return cached
         }
+        return []
+    }
+
+    private func creators(for provider: Provider) async throws -> [ArchiveCreator] {
+        let freshFor: TimeInterval = 3 * 86_400
+        _ = cachedCreators(for: provider)
+        if let cached = archiveCreators[provider], Date().timeIntervalSince(cached.modified) < freshFor {
+            return cached.entries
+        }
+        // Avoid repeated rejected requests while typing. The same directory
+        // is retried after this short cooldown; provider rate limits still apply.
+        if let denied = archiveDirectoryDenials[provider], denied.until > .now {
+            throw APIError.providerStatus(provider, denied.code)
+        }
+        if let running = archiveCreatorTasks[provider] { return try await running.value }
         let session = self.session
         let running = Task { try await NativeProviderAPI.archiveCreators(session: session, provider: provider) }
         archiveCreatorTasks[provider] = running
         defer { archiveCreatorTasks[provider] = nil }
-        let result = try await running.value
-        archiveCreators[provider] = (result, .now)
-        if let file = creatorCacheURL(for: provider), let data = try? JSONEncoder().encode(result) {
-            try? data.write(to: file, options: .atomic)
+        do {
+            let result = try await running.value
+            archiveDirectoryDenials[provider] = nil
+            archiveCreators[provider] = (result, .now)
+            if let file = creatorCacheURL(for: provider), let data = try? JSONEncoder().encode(result) {
+                try? data.write(to: file, options: .atomic)
+            }
+            return result
+        } catch APIError.providerStatus(_, let code) where [401, 403, 451].contains(code) {
+            archiveDirectoryDenials[provider] = (code, .now.addingTimeInterval(60))
+            throw APIError.providerStatus(provider, code)
         }
-        return result
+    }
+
+    /// Previously observed identities only: never invent a route or query a
+    /// second endpoint when a directory request is denied.
+    static func observedArchiveCreators(provider: Provider, posts: [Post]) -> [ArchiveCreator] {
+        var seen = Set<String>()
+        return posts.compactMap { post in
+            guard post.providerKey == provider,
+                  let reference = post.archiveCreatorReference,
+                  let route = NativeProviderAPI.archiveCreatorRoute(reference),
+                  let name = post.creator?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty, name.count <= 120, name.contains(where: \.isLetter),
+                  name != reference, seen.insert(reference).inserted else { return nil }
+            return ArchiveCreator(name: name, service: route.service, id: route.id, favorites: 0)
+        }
+    }
+
+    func archiveArtistLookup(provider: Provider, query: String, knownPosts: [Post]) async throws -> (values: [TagSuggestion], warning: String?) {
+        do {
+            return (try await suggestions(provider: provider, query: query), nil)
+        } catch {
+            try Task.checkCancellation()
+            let cachedPosts = archivePages.values.sorted { $0.expiry > $1.expiry }.prefix(40).flatMap { $0.page.items }
+            var entries = cachedCreators(for: provider)
+            var seen = Set(entries.map(\.reference))
+            for creator in Self.observedArchiveCreators(provider: provider, posts: Array(knownPosts.prefix(300)) + cachedPosts)
+                where seen.insert(creator.reference).inserted {
+                entries.append(creator)
+            }
+            let values = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? ArchiveCreator.popular(in: entries, provider: nil)
+                : ArchiveCreator.suggestions(in: entries, query: query, provider: nil)
+            return (values, error.localizedDescription)
+        }
     }
 
     /// Display metadata only: no creator-directory work is added to the feed request.

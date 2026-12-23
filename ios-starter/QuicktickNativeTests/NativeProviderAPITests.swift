@@ -9,6 +9,20 @@ private final class NativeRequestLog: @unchecked Sendable {
     func reset() { lock.lock(); defer { lock.unlock() }; values.removeAll() }
 }
 
+private final class DeniedArchiveDirectoryProtocol: URLProtocol, @unchecked Sendable {
+    static let log = NativeRequestLog()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.log.append(request)
+        guard let url = request.url, let response = HTTPURLResponse(url: url, statusCode: 403,
+            httpVersion: nil, headerFields: nil) else { return }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 private final class NativeProviderProtocol: URLProtocol, @unchecked Sendable {
     static let log = NativeRequestLog()
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -1234,6 +1248,47 @@ final class NativeProviderAPITests: XCTestCase {
         var foreignPage = post
         foreignPage.pageUrl = "https://kemono.cr/patreon/user/42/post/100"
         XCTAssertNil(NativeProviderAPI.archivePostRoute(foreignPage))
+    }
+
+    func testDeniedArchiveDirectoryUsesOnlyObservedNamesAndDoesNotRetryWhileTyping() async throws {
+        DeniedArchiveDirectoryProtocol.log.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [DeniedArchiveDirectoryProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let api = QuicktickAPIClient(baseURL: nil, session: session)
+        let row: [String: Any] = ["id": "p1", "service": "fanbox", "user": "42",
+            "artist": "Fixture Artist", "file": ["name": "picture.jpg", "path": "/ab/cd.jpg"]]
+        let known = NativeProviderAPI.archiveItems(row, provider: .coomer)
+        let foreign = NativeProviderAPI.archiveItems(row, provider: .kemono)
+        let first = try await api.archiveArtistLookup(provider: .coomer, query: "fixture", knownPosts: known + foreign)
+        XCTAssertEqual(first.values.map(\.value), ["creator:fanbox:42"])
+        XCTAssertNil(first.values.first?.avatarURL)
+        XCTAssertTrue(first.warning?.contains("403") == true)
+        let second = try await api.archiveArtistLookup(provider: .coomer, query: "fixture ar", knownPosts: foreign)
+        XCTAssertTrue(second.values.isEmpty)
+        XCTAssertTrue(second.warning?.contains("403") == true)
+        XCTAssertEqual(DeniedArchiveDirectoryProtocol.log.snapshot().compactMap { $0.url?.path }, ["/api/v1/creators"])
+    }
+
+    func testArchiveDetailIncludesOuterOriginalsButNotPreviewOnlyFiles() throws {
+        let row: [String: Any] = [
+            "post": ["id": "p1", "service": "fanbox", "user": "42",
+                     "file": ["name": "cover.jpg", "path": "/ab/cover.jpg"]],
+            "attachments": [
+                ["path": "/data/ab/cover.jpg", "server": "n2.coomer.st"],
+                ["name": "clip.mp4", "path": "/ab/clip.mp4", "server": "n2.coomer.st"],
+                ["name": "sound.wav", "path": "/ab/sound.wav", "server": "https://n2.coomer.st"]
+            ],
+            "previews": [["name": "preview.jpg", "path": "/ab/preview.jpg"]]
+        ]
+        let posts = NativeProviderAPI.archiveItems(row, provider: .coomer)
+        XCTAssertEqual(posts.map(\.type), ["image", "video", "audio"])
+        let cover = try XCTUnwrap(posts.first)
+        XCTAssertEqual(cover.primaryVideoAttachment?.mediaUrl, "https://n2.coomer.st/data/ab/clip.mp4")
+        XCTAssertEqual(cover.primaryAudioAttachment?.mediaUrl, "https://n2.coomer.st/data/ab/sound.wav")
+        XCTAssertFalse(posts.contains { $0.mediaUrl.contains("preview.jpg") })
+        XCTAssertEqual(posts.map(\.stableID), ["coomer:fanbox:42:p1:0", "coomer:fanbox:42:p1:1", "coomer:fanbox:42:p1:2"])
     }
 
     func testArchiveDetailResolvesSelectedImageVideoAndAudioOnAdvertisedServer() async throws {

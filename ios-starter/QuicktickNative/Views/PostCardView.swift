@@ -504,7 +504,7 @@ struct PostCardView: View {
         }
         .overlay(alignment: .center) {
             VStack(spacing: 10) {
-                if post.type.lowercased() == "image", let video = post.primaryVideoAttachment {
+                if ["image", "gif"].contains(post.type.lowercased()), let video = post.primaryVideoAttachment {
                     Button {
                         // A cached summary may only have an index; use its
                         // exact sibling if it has already been loaded.

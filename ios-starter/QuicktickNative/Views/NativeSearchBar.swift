@@ -266,9 +266,19 @@ struct NativeSearchBar: View {
             if !query.isEmpty { try await Task.sleep(for: .milliseconds(180)) }
             guard !Task.isCancelled, key == suggestionKey else { return }
             suggestionsLoading = true
-            let values = try await store.api.suggestions(provider: provider, query: query)
-            guard !Task.isCancelled, key == suggestionKey else { return }
-            suggestions = values; suggestionsLoading = false; suggestionsFinished = true
+            if provider.isArchive {
+                let lookup = try await store.api.archiveArtistLookup(provider: provider, query: query,
+                    knownPosts: Array(store.posts.prefix(300)))
+                guard !Task.isCancelled, key == suggestionKey else { return }
+                suggestions = lookup.values
+                suggestionError = lookup.warning
+                suggestionsUnavailable = lookup.warning != nil
+            } else {
+                let values = try await store.api.suggestions(provider: provider, query: query)
+                guard !Task.isCancelled, key == suggestionKey else { return }
+                suggestions = values
+            }
+            suggestionsLoading = false; suggestionsFinished = true
         } catch {
             if !Task.isCancelled, key == suggestionKey {
                 suggestions = []; suggestionsLoading = false
@@ -399,12 +409,18 @@ struct NativeSearchBar: View {
     @ViewBuilder private var archivePredictions: some View {
         if !suggestions.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-                Text(browsingPopularArtists
+                Text(suggestionsUnavailable ? "Previously seen artists" : (browsingPopularArtists
                      ? (suggestions.contains { $0.count > 0 } ? "Popular artists" : "Artists")
-                     : "Artist predictions")
+                     : "Artist predictions"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 ForEach(suggestions) { item in archiveArtistRow(item) }
+                if suggestionsUnavailable {
+                    Text(suggestionError ?? "Live directory unavailable; showing saved names.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("Retry artist directory", systemImage: "arrow.clockwise") { suggestionRetry += 1 }
+                        .accessibilityIdentifier("archive-artist-retry")
+                }
             }
             .accessibilityIdentifier(browsingPopularArtists ? "archive-popular-artists" : "archive-artist-predictions")
         } else if suggestionsLoading {

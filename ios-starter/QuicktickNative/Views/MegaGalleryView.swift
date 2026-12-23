@@ -497,6 +497,7 @@ struct MegaGalleryView: View {
 }
 
 private struct MegaGalleryPage: View {
+    @EnvironmentObject private var store: AppStore
     let item: MegaGalleryItem
     let url: URL?
     let warmedAsset: AVURLAsset?
@@ -548,6 +549,7 @@ private struct MegaGalleryPage: View {
                 let p = AVPlayer(playerItem: mediaItem)
                 p.automaticallyWaitsToMinimizeStalling = !url.isFileURL
                 mediaItem.preferredForwardBufferDuration = VideoStartupPolicy.forwardBufferDuration(url)
+                p.isMuted = store.muted
                 p.volume = audio.isPlaying ? 0.25 : 1
                 player = p; p.play()
                 var prior = -1.0, stalled = 0
@@ -573,6 +575,8 @@ private struct MegaGalleryPage: View {
             }
         }
         .onChange(of: audio.isPlaying) { _, playing in player?.volume = playing ? 0.25 : 1 }
+        .onChange(of: store.muted) { _, muted in player?.isMuted = muted }
+        .onChange(of: store.isForeground) { _, foreground in if !foreground { player?.pause() } }
         .onDisappear { player?.pause(); player = nil }
     }
 }
