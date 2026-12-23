@@ -433,12 +433,57 @@ final class RecommendationTests: XCTestCase {
             "A specific preference repeated across different subjects should generalize")
     }
 
+    func testOtherProvidersCannotEvictRule34FavoriteTraining() async {
+        let engine = RecommendationEngine(semantic: SemanticRecommender(enabled: false))
+        let likes = (0..<3).map { i in
+            Post(key: "rule34:old-\(i)", id: "old-\(i)", provider: "rule34", tags: ["architectural_sketch"], type: "image")
+        }
+        let foreign = (0..<400).map { i in
+            Post(key: "pawchive:new-\(i)", id: "new-\(i)", provider: "pawchive", tags: ["mountain_photo"], type: "image")
+        }
+        let candidate = Post(key: "rule34:match", id: "match", provider: "rule34", tags: ["architectural_sketch"], type: "image")
+        let taste = TasteChoice()
+        await engine.configureFavorites(likes)
+        let before = await engine.score(candidate, taste: taste, recent: [])
+        var times: [String: Int64] = [:]
+        for post in likes { times[post.stableID] = 1 }
+        for post in foreign { times[post.stableID] = 2 }
+        await engine.configureFavorites(likes + foreign, likedAt: times)
+        let after = await engine.score(candidate, taste: taste, recent: foreign)
+        XCTAssertEqual(after, before, accuracy: 0.0001)
+        let request = await engine.candidateRequest(context: "isolation", provider: .rule34, taste: taste, excluded: [])
+        XCTAssertTrue(request.focused)
+        XCTAssertEqual(request.query.included, ["architectural_sketch"])
+    }
+
+    func testPairedBroadRequestsDoNotStarveLearnedQueries() async {
+        let engine = RecommendationEngine(semantic: SemanticRecommender(enabled: false))
+        var state = RecommendationState()
+        var profile = RecommendationProfile()
+        profile.terms = ["engineering": 20]
+        state.profiles["rule34"] = profile
+        await engine.load(state)
+        let taste = TasteChoice(done: true, into: ["astronomy"])
+        var queries: [[String]] = []
+        for _ in 0..<4 {
+            let focus = await engine.candidateRequest(context: "paired", provider: .rule34,
+                taste: taste, excluded: [], companionLane: true)
+            let broad = await engine.candidateRequest(context: "paired", provider: .rule34,
+                taste: taste, excluded: [], forceBroad: true)
+            XCTAssertTrue(focus.focused)
+            XCTAssertFalse(broad.focused)
+            queries.append(focus.query.included)
+        }
+        XCTAssertTrue(queries.contains(["engineering"]))
+        XCTAssertTrue(queries.contains(["astronomy"]))
+    }
+
     func testRecommendedRetrievalPairsFocusedInterestWithBroadDiscovery() async {
         let engine = RecommendationEngine(semantic: SemanticRecommender(enabled: false))
         let taste = TasteChoice(done: true, into: ["chun_li"])
         for _ in 0..<4 {
             let focused = await engine.candidateRequest(context: "balanced", provider: .rule34,
-                taste: taste, excluded: [])
+                taste: taste, excluded: [], companionLane: true)
             let broad = await engine.candidateRequest(context: "balanced", provider: .rule34,
                 taste: taste, excluded: [], forceBroad: true)
             XCTAssertTrue(focused.focused)

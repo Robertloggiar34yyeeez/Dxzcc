@@ -204,7 +204,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/quicktick-simulator-build" \
             -clonedSourcePackagesDirPath "$QUICKTICK_SPM_DIR" -disableAutomaticPackageResolution \
             CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual \
-            'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -warn-long-expression-type-checking=250 -Xfrontend -warn-long-function-bodies=500' \
+            'OTHER_SWIFT_FLAGS=$(inherited) -Xcc -DHAVE_LIBUV -Xcc -DENABLE_CHAT -Xfrontend -warn-long-expression-type-checking=250 -Xfrontend -warn-long-function-bodies=500' \
             -parallel-testing-enabled NO build-for-testing 2>&1 | tee logs/xcodebuild-preflight.txt
       - name: Native unit tests gate
         shell: bash

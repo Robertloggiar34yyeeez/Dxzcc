@@ -25,6 +25,19 @@ final class RecommendationExperienceRegressionTests: XCTestCase {
         XCTAssertNil(store.searchDrafts[store.activeTab])
     }
 
+    @MainActor func testProviderSwitchDoesNotCarryTopicSearchOrDrafts() {
+        let store = makeIsolatedAppStore()
+        store.selectedProvider = .pawchive
+        store.exclusions = ["blocked"]
+        store.commitSuggestedTopic("architectural_sketch", excluded: ["watermark"])
+        store.searchDrafts[store.activeTab] = SearchDraft()
+        store.selectedProvider = .rule34
+        XCTAssertEqual(store.queryText, "")
+        XCTAssertNil(store.selectedTopicTerm)
+        XCTAssertTrue(store.searchDrafts.isEmpty)
+        XCTAssertEqual(store.exclusions, ["blocked"])
+    }
+
     @MainActor func testAppliedSearchChangesInvalidateOnlyActiveDraft() {
         let store = makeIsolatedAppStore()
         store.searchDrafts[store.activeTab] = SearchDraft()

@@ -113,8 +113,23 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
         return copy
     }
 
+    var primaryVideoAttachment: Post? {
+        (attachmentSummaries ?? []).compactMap { videoAttachment($0) }.first
+    }
+
     func audioAttachment(_ attachment: PostAttachmentSummary) -> Post? {
-        guard attachment.kind.lowercased() == "audio", attachment.id != stableID,
+        guard attachment.kind.lowercased() == "audio" else { return nil }
+        return playableAttachment(attachment)
+    }
+
+    func videoAttachment(_ attachment: PostAttachmentSummary) -> Post? {
+        guard attachment.kind.lowercased() == "video" else { return nil }
+        return playableAttachment(attachment)
+    }
+
+    func playableAttachment(_ attachment: PostAttachmentSummary) -> Post? {
+        let kind = attachment.kind.lowercased()
+        guard ["audio", "video"].contains(kind), attachment.id != stableID,
               let group = attachmentGroup, Self.attachmentGroup(for: attachment.id) == group else { return nil }
         let offline = URL(string: mediaUrl)?.isFileURL == true
         let address = attachment.mediaURL ?? ""
@@ -122,10 +137,12 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
             guard let url = URL(string: address), url.isFileURL,
                   FileManager.default.fileExists(atPath: url.path) else { return nil }
         } else if !address.isEmpty {
-            guard let url = URL(string: address), url.scheme == "https" else { return nil }
-        }
+            guard let provider = providerKey,
+                  NativeProviderAPI.archiveMediaURL(path: address, provider: provider) != nil else { return nil }
+        } else if NativeProviderAPI.archivePostRoute(self) == nil { return nil }
         var result = Post(key: attachment.id, id: id, provider: provider, tags: tags,
-                          mediaUrl: address, pageUrl: offline ? "" : pageUrl, type: "audio")
+                          mediaUrl: address, previewUrl: cardPreviewURL, thumbUrl: thumbUrl,
+                          pageUrl: offline ? "" : pageUrl, type: kind)
         result.caption = attachment.name
         result.creator = creator
         result.category = category

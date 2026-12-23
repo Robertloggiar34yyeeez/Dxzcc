@@ -2823,7 +2823,7 @@ extension NativeProviderAPI {
                 let ext = (filename as NSString).pathExtension.lowercased()
                 let label = recognizedKind ?? (ext.isEmpty ? "file" : String(ext.prefix(12)))
                 summaries.append(PostAttachmentSummary(id: attachmentID, name: String(filename.prefix(240)), kind: label,
-                                                       mediaURL: recognizedKind == "audio" ? media.absoluteString : nil))
+                                                       mediaURL: ["audio", "video"].contains(recognizedKind ?? "") ? media.absoluteString : nil))
             }
             guard let kind = recognizedKind,
                   !videosOnly || kind == "video",

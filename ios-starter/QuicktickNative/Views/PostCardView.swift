@@ -19,6 +19,7 @@ struct PostCardView: View {
     // Other callers (Downloads/Favorites) retain their local presentation.
     var onOpenFullImage: (() -> Void)?
     @State private var showLinkedGallery = false
+    @State private var attachedVideo: Post?
     @State private var comments = false
     @State private var resumeAfterComments = false
     @State private var tags = false
@@ -117,6 +118,10 @@ struct PostCardView: View {
             .sheet(isPresented: $comments) { CommentsView(post: post) }
             .fullScreenCover(isPresented: $showLinkedGallery) {
                 MegaGalleryView(post: linkedGalleryPost, offline: offline, manager: store.downloads)
+                    .environmentObject(store)
+            }
+            .fullScreenCover(item: $attachedVideo) { video in
+                ArchiveAttachedVideoView(post: video, offline: offline, audio: store.audio)
                     .environmentObject(store)
             }
             .sheet(isPresented: $tags) { PostTagsView(post: post) }
@@ -498,10 +503,28 @@ struct PostCardView: View {
             }
         }
         .overlay(alignment: .center) {
-            if !post.isAudio, let attachedAudio = post.primaryAudioAttachment {
-                AudioPostPlayButton(audio: store.audio, post: attachedAudio,
-                                    manager: offline ? nil : store.downloads, labeled: true)
-                    .accessibilityIdentifier("preview-audio-\(post.stableID)")
+            VStack(spacing: 10) {
+                if post.type.lowercased() == "image", let video = post.primaryVideoAttachment {
+                    Button {
+                        // A cached summary may only have an index; use its
+                        // exact sibling if it has already been loaded.
+                        attachedVideo = video.mediaUrl.isEmpty && !offline
+                            ? (store.postForID(video.stableID) ?? video) : video
+                    } label: {
+                        Label("Play video", systemImage: "play.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 18).frame(minHeight: 48)
+                            .background(.black.opacity(0.7), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("preview-video-\(post.stableID)")
+                }
+                if !post.isAudio, let attachedAudio = post.primaryAudioAttachment {
+                    AudioPostPlayButton(audio: store.audio, post: attachedAudio,
+                                        manager: offline ? nil : store.downloads, labeled: true)
+                        .accessibilityIdentifier("preview-audio-\(post.stableID)")
+                }
             }
         }
         .overlay(alignment: .bottomTrailing) {
@@ -693,6 +716,9 @@ struct FeedDownloadControl: View {
     @State private var showOfflineLimit = false
     @State private var showWebsiteDownload = false
     private var record: DownloadRecord? { manager.records.first { $0.key == post.stableID } }
+    private var siblingPosts: [Post] {
+        (post.attachmentSummaries ?? []).compactMap { post.playableAttachment($0) }
+    }
     private var currentState: DownloadState? {
         statusLoaded ? status : record?.state
     }
@@ -702,7 +728,18 @@ struct FeedDownloadControl: View {
 
     private func syncStatus() {
         let current = record
-        if !statusLoaded || current?.state != status { status = current?.state }
+        let states = [current?.state] + siblingPosts.map { sibling in
+            manager.records.first { $0.key == sibling.stableID }?.state
+        }
+        let combined: DownloadState?
+        if states.contains(where: { $0 == .downloading }) { combined = .downloading }
+        else if states.contains(where: { $0 == .queued }) { combined = .queued }
+        else if states.contains(where: { $0 == .failed }) { combined = .failed }
+        else if states.contains(where: { $0 == .cancelled }) { combined = .cancelled }
+        else if states.allSatisfy({ $0 == .complete }) { combined = .complete }
+        else if states.contains(where: { $0 == .paused }) { combined = .paused }
+        else { combined = nil }
+        if !statusLoaded || combined != status { status = combined }
         let blocked = current?.isHanimeProtectedOfflineFailure == true
         if blocked != protectedOffline { protectedOffline = blocked }
         statusLoaded = true
@@ -722,11 +759,15 @@ struct FeedDownloadControl: View {
             else if let record, (record.state == .failed || record.state == .cancelled) { manager.retry(record) }
             else if record?.state != .queued && record?.state != .downloading && record?.state != .complete {
                 manager.download(post)
-                // A mixed-media card's download includes its known audio
-                // siblings as separate files with independent retry/status.
-                for attachment in post.attachmentSummaries ?? [] {
-                    if let audio = post.audioAttachment(attachment) { manager.download(audio) }
-                }
+            }
+            // Also handle a previously saved cover whose video/audio was
+            // never saved. Keep per-file state and retry each exact sibling.
+            for sibling in siblingPosts {
+                if let existing = manager.records.first(where: { $0.key == sibling.stableID }) {
+                    if existing.state == .paused { manager.resume(existing) }
+                    else if existing.state == .failed || existing.state == .cancelled { manager.retry(existing) }
+                    else if existing.state != .complete { manager.download(sibling) }
+                } else { manager.download(sibling) }
             }
         } label: {
             Group {
@@ -761,6 +802,92 @@ struct FeedDownloadControl: View {
             if HanimeGeneratedAPI.watchURL(for: post) != nil { Button("Download on Hanime") { showWebsiteDownload = true } }
             Button("OK", role: .cancel) {}
         } message: { Text(OfflineHLSReadiness.hanimeProtectedMessage) }
+    }
+}
+
+/// A preview+video post owns its own native playback surface. Resolution uses
+/// the selected attachment's identity rather than navigating to a source page.
+struct ArchiveAttachedVideoView: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    let post: Post
+    let offline: Bool
+    @ObservedObject var audio: BackgroundAudioPlayer
+    @State private var player: AVPlayer?
+    @State private var retry = 0
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let player { VideoPlayer(player: player) }
+                else if !post.previewImageURLs.isEmpty { PosterView(post: post) { _ in } }
+                else { Image(systemName: "play.rectangle").font(.system(size: 44)).foregroundStyle(.secondary) }
+                if let error {
+                    VStack(spacing: 12) {
+                        Text(error).font(.subheadline).multilineTextAlignment(.center)
+                        Button("Retry") { retry += 1 }.buttonStyle(.borderedProminent)
+                    }
+                    .padding(20).background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 16))
+                    .padding()
+                }
+            }
+            .navigationTitle(post.displayTitle ?? "Video")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+            .preferredColorScheme(.dark)
+        }
+        .task(id: retry) {
+            player?.pause(); player = nil; error = nil
+            store.inlinePlaybackID = nil
+            store.players.pauseAll()
+            do {
+                let url: URL
+                if offline {
+                    guard let local = DownloadExporter.localFileURL(post.mediaUrl) else {
+                        throw APIError.server("The saved video is no longer available.")
+                    }
+                    url = local
+                } else {
+                    let result = try await store.resolver.resolve(post, refresh: retry > 0)
+                    guard result.type.lowercased() == "video", let remote = URL(string: result.mediaUrl),
+                          let provider = post.providerKey,
+                          NativeProviderAPI.archiveMediaURL(path: remote.absoluteString, provider: provider) != nil else {
+                        throw APIError.invalidResponse
+                    }
+                    url = remote
+                }
+                try Task.checkCancellation()
+                let p = AVPlayer(url: url)
+                p.automaticallyWaitsToMinimizeStalling = !url.isFileURL
+                p.currentItem?.preferredForwardBufferDuration = VideoStartupPolicy.forwardBufferDuration(url)
+                p.isMuted = store.muted; p.volume = audio.isPlaying ? 0.25 : 1
+                player = p; p.play()
+                defer { p.pause() }
+                var lastPosition = -1.0, stalled = 0
+                while !Task.isCancelled {
+                    try await Task.sleep(for: .seconds(1))
+                    if p.currentItem?.status == .failed || p.status == .failed {
+                        throw APIError.server("The selected video could not be played.")
+                    }
+                    let position = p.currentTime().seconds
+                    if p.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                       position.isFinite, abs(position - lastPosition) < 0.05 { stalled += 1 }
+                    else { stalled = 0 }
+                    if stalled >= 16 { throw APIError.server("The video is not advancing. Tap Retry.") }
+                    lastPosition = position
+                }
+            } catch {
+                if !Task.isCancelled, !(error is CancellationError) {
+                    self.error = error.localizedDescription
+                }
+            }
+        }
+        .onChange(of: audio.isPlaying) { _, value in player?.volume = value ? 0.25 : 1 }
+        .onChange(of: store.muted) { _, value in player?.isMuted = value }
+        .onChange(of: store.isForeground) { _, value in if !value { player?.pause() } }
+        .onDisappear { player?.pause(); player = nil }
     }
 }
 

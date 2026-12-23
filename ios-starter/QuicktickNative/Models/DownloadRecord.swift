@@ -123,21 +123,23 @@ struct DownloadRecord: Codable, Identifiable, Hashable, Sendable {
 enum OfflineAttachmentCatalog {
     static func posts(from records: [DownloadRecord]) -> [String: Post] {
         var posts: [String: Post] = [:]
-        var audio: [String: [PostAttachmentSummary]] = [:]
+        var playable: [String: [PostAttachmentSummary]] = [:]
         for record in records {
             guard let post = record.offlinePost else { continue }
             posts[record.key] = post
-            if post.isAudio, let group = post.attachmentGroup {
+            if ["audio", "video"].contains(post.type.lowercased()), let group = post.attachmentGroup {
                 let filename = record.remoteURL.flatMap { URL(string: $0)?.lastPathComponent }
-                audio[group, default: []].append(PostAttachmentSummary(id: post.stableID,
+                playable[group, default: []].append(PostAttachmentSummary(id: post.stableID,
                     name: filename.flatMap { $0.isEmpty ? nil : $0 } ?? record.title,
-                    kind: "audio", mediaURL: post.mediaUrl))
+                    kind: post.type.lowercased(), mediaURL: post.mediaUrl))
             }
         }
         for key in Array(posts.keys) {
             guard var post = posts[key], !post.isAudio, let group = post.attachmentGroup,
-                  let siblings = audio[group], !siblings.isEmpty else { continue }
-            post.attachmentSummaries = siblings.sorted { $0.id < $1.id }
+                  let siblings = playable[group], !siblings.isEmpty else { continue }
+            let attachments = siblings.filter { $0.id != post.stableID &&
+                (post.type.lowercased() == "image" || $0.kind == "audio") }
+            if !attachments.isEmpty { post.attachmentSummaries = attachments.sorted { $0.id < $1.id } }
             posts[key] = post
         }
         return posts

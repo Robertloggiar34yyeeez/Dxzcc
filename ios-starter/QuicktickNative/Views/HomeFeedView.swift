@@ -58,6 +58,7 @@ private struct HomeAttachmentDisclosure: View {
     let reveal: (String) -> Bool
     @EnvironmentObject private var store: AppStore
     @State private var expanded = false
+    @State private var selectedVideo: Post?
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -75,6 +76,29 @@ private struct HomeAttachmentDisclosure: View {
                                                name: attachment.name, manager: store.downloads)
                         } else {
                             Label("Audio unavailable", systemImage: "exclamationmark.circle")
+                                .font(.caption).foregroundStyle(AppTheme.secondaryLabel)
+                        }
+                    } else if attachment.kind.lowercased() == "video" {
+                        if let video = post.videoAttachment(attachment) {
+                            Button {
+                                selectedVideo = video.mediaUrl.isEmpty
+                                    ? (store.postForID(video.stableID) ?? video) : video
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "play.rectangle")
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(attachment.name).lineLimit(2)
+                                        Text("VIDEO").font(.caption).foregroundStyle(AppTheme.secondaryLabel)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "play.fill")
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                                .accessibilityIdentifier("attachment-video-\(attachment.id)")
+                        } else {
+                            Label("Video unavailable", systemImage: "exclamationmark.circle")
                                 .font(.caption).foregroundStyle(AppTheme.secondaryLabel)
                         }
                     } else {
@@ -108,6 +132,10 @@ private struct HomeAttachmentDisclosure: View {
         .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12))
         .padding(.horizontal, 12)
         .accessibilityIdentifier("post-attachment-disclosure")
+        .fullScreenCover(item: $selectedVideo) { video in
+            ArchiveAttachedVideoView(post: video, offline: false, audio: store.audio)
+                .environmentObject(store)
+        }
     }
 }
 
