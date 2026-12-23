@@ -239,6 +239,9 @@ actor QuicktickAPIClient {
     private var archiveCreators: [Provider: (entries: [ArchiveCreator], modified: Date)] = [:]
     private var archiveCreatorTasks: [Provider: Task<[ArchiveCreator], Error>] = [:]
     private var archiveDirectoryDenials: [Provider: (code: Int, until: Date)] = [:]
+    private var importedArchiveArtists: [Provider: [ArchiveCreator]] = [:]
+    private var observedArchiveArtists: [Provider: [ArchiveCreator]] = [:]
+    private var observedArchiveWrites: [Provider: Task<Void, Never>] = [:]
 
     init(baseURL: URL? = QuicktickAPIClient.configuredBaseURL(), session: URLSession = .shared, credentials: ProviderCredentials = ProviderCredentials(), cloudSyncEnabled: Bool = false) {
         self.credentials = credentials
@@ -645,6 +648,11 @@ actor QuicktickAPIClient {
                     // Plain keyword searches fall back to titles when the
                     // creator index is unavailable or the name isn't unique.
                     let directory: [ArchiveCreator]
+                    if let local = await self.storedArtistReference(provider: provider, name: name) {
+                        resolved.included = [local]
+                        return try await NativeProviderAPI.archivePosts(session: session, provider: provider,
+                            query: resolved, page: page, immersive: immersive)
+                    }
                     if explicit != nil || (query.included.count == 1 && name.contains(" ")) { directory = try await self.creators(for: provider) }
                     else {
                         // Keyword browsing must not wait for a multi-megabyte creator index.
@@ -670,6 +678,7 @@ actor QuicktickAPIClient {
             // Archive APIs and attachment normalization can be slow. Keep a
             // short window for instant tab returns and intermittent outages.
             archivePages[key] = (result, .now.addingTimeInterval(120))
+            rememberObservedArtists(provider: provider, posts: result.items)
             if archivePages.count > 40 {
                 // A burst of fresh queries must not grow the cache without bound.
                 // Keep the newest entries, including the short transient-failure fallback.
@@ -721,6 +730,111 @@ actor QuicktickAPIClient {
         guard session === URLSession.shared else { return nil }
         return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("quicktick-\(provider.rawValue)-creators-v1.json")
+    }
+
+    private func artistIndexURL(provider: Provider, observed: Bool) -> URL? {
+        guard session === URLSession.shared, provider.isArchive,
+              let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+        return base.appendingPathComponent("QuickTickArtistIndex", isDirectory: true)
+            .appendingPathComponent("\(provider.rawValue)-\(observed ? "observed" : "directory").json")
+    }
+
+    private func readArtistIndex(provider: Provider, observed: Bool) -> [ArchiveCreator] {
+        if let memory = observed ? observedArchiveArtists[provider] : importedArchiveArtists[provider] { return memory }
+        var result: [ArchiveCreator] = []
+        if let url = artistIndexURL(provider: provider, observed: observed),
+           let data = try? Data(contentsOf: url),
+           let decoded = try? JSONDecoder().decode([ArchiveCreator].self, from: data) {
+            result = decoded
+        }
+        if observed { observedArchiveArtists[provider] = result }
+        else { importedArchiveArtists[provider] = result }
+        return result
+    }
+
+    private func writeArtistIndex(_ entries: [ArchiveCreator], provider: Provider, observed: Bool) throws {
+        if let url = artistIndexURL(provider: provider, observed: observed) {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(entries).write(to: url, options: .atomic)
+        }
+        if observed { observedArchiveArtists[provider] = entries }
+        else { importedArchiveArtists[provider] = entries }
+    }
+
+    private func storedArtistIndex(for provider: Provider) -> [ArchiveCreator] {
+        var seen = Set<String>()
+        return (readArtistIndex(provider: provider, observed: false) +
+                readArtistIndex(provider: provider, observed: true))
+            .filter { seen.insert($0.reference).inserted }
+    }
+
+    private func storedArtistReference(provider: Provider, name: String) -> String? {
+        ArchiveCreator.exactReference(in: storedArtistIndex(for: provider), query: name)
+    }
+
+    func archiveArtistIndexCount(provider: Provider) -> Int {
+        storedArtistIndex(for: provider).count
+    }
+
+    func importArchiveArtistIndex(provider: Provider, file: URL) throws -> Int {
+        guard provider.isArchive, file.isFileURL else { throw APIError.invalidResponse }
+        let access = file.startAccessingSecurityScopedResource()
+        defer { if access { file.stopAccessingSecurityScopedResource() } }
+        let values = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true, let size = values.fileSize, size > 0, size <= 32 * 1024 * 1024 else {
+            throw APIError.server("Choose a directory JSON file smaller than 32 MB.")
+        }
+        let entries = try NativeProviderAPI.archiveCreatorEntries(Data(contentsOf: file))
+        try writeArtistIndex(entries, provider: provider, observed: false)
+        return entries.count
+    }
+
+    func addArchiveArtist(provider: Provider, profileURL: String, name: String) throws {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = profileURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard provider.isArchive, !title.isEmpty, title.count <= 240,
+              let url = URL(string: raw), url.scheme == "https",
+              url.host?.lowercased() == provider.archiveDomain,
+              url.user == nil, url.password == nil, url.port == nil,
+              url.query == nil, url.fragment == nil else {
+            throw APIError.server("Enter a name and a valid first-party artist profile URL.")
+        }
+        let parts = url.pathComponents
+        guard parts.count == 4, parts[2] == "user",
+              let route = NativeProviderAPI.archiveCreatorRoute("creator:\(parts[1]):\(parts[3])") else {
+            throw APIError.server("Use the artist profile URL, not a post or search URL.")
+        }
+        let creator = ArchiveCreator(name: title, service: route.service, id: route.id, favorites: 0)
+        let existing = readArtistIndex(provider: provider, observed: true)
+        observedArchiveWrites[provider]?.cancel()
+        let entries = Array(([creator] + existing.filter { $0.reference != creator.reference }).prefix(5_000))
+        try writeArtistIndex(entries, provider: provider, observed: true)
+    }
+
+    func refreshArchiveArtistIndex(provider: Provider) async throws -> Int {
+        guard provider.isArchive else { throw APIError.invalidResponse }
+        let entries = try await creators(for: provider)
+        try writeArtistIndex(entries, provider: provider, observed: false)
+        return entries.count
+    }
+
+    private func rememberObservedArtists(provider: Provider, posts: [Post]) {
+        let added = Self.observedArchiveCreators(provider: provider, posts: posts)
+        guard !added.isEmpty else { return }
+        let old = readArtistIndex(provider: provider, observed: true)
+        var seen = Set(old.map(\.reference))
+        let novel = added.filter { seen.insert($0.reference).inserted }
+        guard !novel.isEmpty else { return }
+        let entries = Array((novel + old).prefix(5_000))
+        observedArchiveArtists[provider] = entries
+        observedArchiveWrites[provider]?.cancel()
+        observedArchiveWrites[provider] = Task {
+            do {
+                try await Task.sleep(for: .seconds(2))
+                try Task.checkCancellation()
+                try self.writeArtistIndex(entries, provider: provider, observed: true)
+            } catch { }
+        }
     }
 
     private func cachedCreators(for provider: Provider) -> [ArchiveCreator] {
@@ -782,13 +896,26 @@ actor QuicktickAPIClient {
     }
 
     func archiveArtistLookup(provider: Provider, query: String, knownPosts: [Post]) async throws -> (values: [TagSuggestion], warning: String?) {
+        rememberObservedArtists(provider: provider, posts: Array(knownPosts.prefix(300)))
+        let imported = readArtistIndex(provider: provider, observed: false)
+        let local = storedArtistIndex(for: provider)
+        let localValues = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? ArchiveCreator.popular(in: local, provider: nil)
+            : ArchiveCreator.suggestions(in: local, query: query, provider: nil)
+        if !imported.isEmpty && !localValues.isEmpty { return (localValues, nil) }
+        // Uncovered names may still be found in the authorized live index.
         do {
-            return (try await suggestions(provider: provider, query: query), nil)
+            let current = try await suggestions(provider: provider, query: query)
+            var seen = Set(current.map(\.value))
+            return (Array((current + localValues.filter { seen.insert($0.value).inserted }).prefix(10)), nil)
         } catch {
             try Task.checkCancellation()
             let cachedPosts = archivePages.values.sorted { $0.expiry > $1.expiry }.prefix(40).flatMap { $0.page.items }
-            var entries = cachedCreators(for: provider)
+            var entries = storedArtistIndex(for: provider)
             var seen = Set(entries.map(\.reference))
+            for creator in cachedCreators(for: provider) where seen.insert(creator.reference).inserted {
+                entries.append(creator)
+            }
             for creator in Self.observedArchiveCreators(provider: provider, posts: Array(knownPosts.prefix(300)) + cachedPosts)
                 where seen.insert(creator.reference).inserted {
                 entries.append(creator)
@@ -803,6 +930,7 @@ actor QuicktickAPIClient {
     /// Display metadata only: no creator-directory work is added to the feed request.
     func archiveCreatorLabel(provider: Provider, reference: String) async -> String? {
         guard provider.isArchive, NativeProviderAPI.archiveCreatorRoute(reference) != nil else { return nil }
+        if let label = ArchiveCreator.label(in: storedArtistIndex(for: provider), reference: reference) { return label }
         if let label = ArchiveCreator.label(in: cachedCreators(for: provider), reference: reference) { return label }
         guard let entries = try? await creators(for: provider), !Task.isCancelled else { return nil }
         return ArchiveCreator.label(in: entries, reference: reference)

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct NativeSearchBar: View {
     @EnvironmentObject private var store: AppStore
@@ -21,6 +22,7 @@ struct NativeSearchBar: View {
     @State private var suggestionsFinished = false
     @State private var loaded = false
     @State private var showRedgifsNiches = false
+    @State private var showArchiveArtistSetup = false
     init(immersive: Bool = false, focusRequested: Binding<Bool> = .constant(false)) {
         self.immersive = immersive; _focusRequested = focusRequested
     }
@@ -77,7 +79,15 @@ struct NativeSearchBar: View {
         VStack(alignment: .leading, spacing: 16) {
             inputRow
             if store.selectedProvider == .rule34 || isArchive { autocompleteRow }
-            if isArchive { archiveVideoPredictions }
+            if isArchive {
+                archiveVideoPredictions
+                Button {
+                    focused = false; showArchiveArtistSetup = true
+                } label: {
+                    Label("Artist database", systemImage: "internaldrive")
+                        .font(.subheadline.weight(.semibold))
+                }.accessibilityIdentifier("archive-artist-setup")
+            }
             if isArchive, let reference = form.archiveCreatorReference {
                 HStack(spacing: 10) {
                     Image(systemName: "person.crop.circle.fill")
@@ -103,6 +113,9 @@ struct NativeSearchBar: View {
             queryEditingControls
             submitButton
         }.padding(20)
+            .sheet(isPresented: $showArchiveArtistSetup, onDismiss: { suggestionRetry += 1 }) {
+                ArchiveArtistSetupView(provider: store.selectedProvider).environmentObject(store)
+            }
             .sheet(isPresented: $showRedgifsNiches) {
                 RedgifsSearchNichePicker(selection: $form.redgifsNiche)
                     .environmentObject(store)
@@ -268,7 +281,7 @@ struct NativeSearchBar: View {
             suggestionsLoading = true
             if provider.isArchive {
                 let lookup = try await store.api.archiveArtistLookup(provider: provider, query: query,
-                    knownPosts: Array(store.posts.prefix(300)))
+                    knownPosts: Array(store.posts.prefix(200)) + Array(store.favorites.values.prefix(100)))
                 guard !Task.isCancelled, key == suggestionKey else { return }
                 suggestions = lookup.values
                 suggestionError = lookup.warning
@@ -730,3 +743,102 @@ private struct RedgifsSearchNichePicker: View {
 }
 
 
+
+
+/// User-initiated directory setup. The website is for normal authorized
+/// navigation; the file importer reads only a directory the user selects.
+private struct ArchiveArtistSetupView: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    let provider: Provider
+    @State private var count = 0
+    @State private var busy = false
+    @State private var status: String?
+    @State private var showWebsite = false
+    @State private var choosingFile = false
+    @State private var profileURL = ""
+    @State private var artistName = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Saved artist database") {
+                    LabeledContent("Artist identities", value: count.formatted())
+                    Text("Artists encountered during browsing are remembered locally. Import an authorized directory export for wider autocomplete.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("Initialize or update") {
+                    Button("Open provider website", systemImage: "safari") { showWebsite = true }
+                        .disabled(busy)
+                    Button("Import directory JSON", systemImage: "square.and.arrow.down") { choosingFile = true }
+                        .disabled(busy)
+                    Button("Refresh provider directory", systemImage: "arrow.clockwise") {
+                        Task { await refresh() }
+                    }.disabled(busy)
+                    Text("Select a directory JSON export provided by the source. Website login data and private credentials are never imported.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("Add a known artist") {
+                    TextField("Artist profile URL", text: $profileURL)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    TextField("Artist name", text: $artistName)
+                    Button("Save artist", systemImage: "person.badge.plus") {
+                        Task { await saveArtist() }
+                    }.disabled(busy || profileURL.isEmpty || artistName.isEmpty)
+                }
+                if busy { ProgressView() }
+                if let status { Text(status).font(.caption).foregroundStyle(.secondary) }
+            }
+            .navigationTitle("Artist database")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) {
+                Button("Done") { dismiss() }.disabled(busy)
+            } }
+            .sheet(isPresented: $showWebsite) {
+                NavigationStack {
+                    SourceWebsiteView(url: NativeProviderAPI.origin(provider))
+                        .navigationTitle(provider.displayName)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { showWebsite = false } } }
+                }
+            }
+            .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.json, .plainText], allowsMultipleSelection: false) { result in
+                switch result {
+                case .success(let files):
+                    if let file = files.first { Task { await importDirectory(file) } }
+                case .failure(let error): status = error.localizedDescription
+                }
+            }
+            .task { count = await store.api.archiveArtistIndexCount(provider: provider) }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func importDirectory(_ file: URL) async {
+        busy = true; defer { busy = false }
+        do {
+            let imported = try await store.api.importArchiveArtistIndex(provider: provider, file: file)
+            count = await store.api.archiveArtistIndexCount(provider: provider)
+            status = "Imported \(imported.formatted()) artists."
+        } catch { status = error.localizedDescription }
+    }
+
+    private func saveArtist() async {
+        busy = true; defer { busy = false }
+        do {
+            try await store.api.addArchiveArtist(provider: provider, profileURL: profileURL, name: artistName)
+            count = await store.api.archiveArtistIndexCount(provider: provider)
+            status = "Artist saved."
+            profileURL = ""; artistName = ""
+        } catch { status = error.localizedDescription }
+    }
+
+    private func refresh() async {
+        busy = true; defer { busy = false }
+        do {
+            let imported = try await store.api.refreshArchiveArtistIndex(provider: provider)
+            count = await store.api.archiveArtistIndexCount(provider: provider)
+            status = "Saved \(imported.formatted()) artists."
+        } catch { status = error.localizedDescription }
+    }
+}

@@ -2526,23 +2526,7 @@ extension NativeProviderAPI {
             do {
                 let bytes = try await data(session: session, url: url(origin(provider).absoluteString + suffix),
                     provider: provider, headers: archiveAcceptHeaders, maxBytes: 32 * 1024 * 1024)
-                let json = try JSONSerialization.jsonObject(with: bytes)
-                let entries: [[String: Any]]
-                if let list = json as? [[String: Any]] { entries = list }
-                else { entries = rows((json as? [String: Any])?["creators"]) }
-                guard !entries.isEmpty else { throw APIError.invalidResponse }
-                let creators = entries.compactMap { entry -> ArchiveCreator? in
-                    let name = text(entry["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let service = text(entry["service"]).lowercased()
-                    let id = text(entry["id"])
-                    guard !name.isEmpty, !service.isEmpty, !id.isEmpty,
-                          archiveCreatorRoute("creator:\(service):\(id)") != nil else { return nil }
-                    let favorites = number(entry["favorited"])
-                    return ArchiveCreator(name: name, service: service, id: id,
-                        favorites: favorites.isFinite ? Int(max(0, min(favorites, 1_000_000_000))) : 0)
-                }
-                guard !creators.isEmpty else { throw APIError.invalidResponse }
-                return creators
+                return try archiveCreatorEntries(bytes)
             } catch is CancellationError { throw CancellationError() }
             catch APIError.providerStatus(_, let status) where [401, 403, 451].contains(status) {
                 throw APIError.providerStatus(provider, status)
@@ -2551,6 +2535,30 @@ extension NativeProviderAPI {
             } catch { lastError = error }
         }
         throw lastError
+    }
+
+    /// Parse only provider directory metadata, not content or session credentials.
+    static func archiveCreatorEntries(_ bytes: Data) throws -> [ArchiveCreator] {
+        guard bytes.count <= 32 * 1024 * 1024 else { throw APIError.invalidResponse }
+        let json = try JSONSerialization.jsonObject(with: bytes)
+        let entries: [[String: Any]]
+        if let list = json as? [[String: Any]] { entries = list }
+        else { entries = rows((json as? [String: Any])?["creators"]) }
+        guard !entries.isEmpty, entries.count <= 250_000 else { throw APIError.invalidResponse }
+        var seen = Set<String>()
+        let creators = entries.compactMap { entry -> ArchiveCreator? in
+            let name = text(entry["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let service = text(entry["service"]).lowercased()
+            let id = text(entry["id"])
+            let reference = "creator:\(service):\(id)"
+            guard !name.isEmpty, name.count <= 240, archiveCreatorRoute(reference) != nil,
+                  seen.insert(reference).inserted else { return nil }
+            let favorites = number(entry["favorited"] ?? entry["favorites"])
+            return ArchiveCreator(name: name, service: service, id: id,
+                favorites: favorites.isFinite ? Int(max(0, min(favorites, 1_000_000_000))) : 0)
+        }
+        guard !creators.isEmpty else { throw APIError.invalidResponse }
+        return creators
     }
 
     static func archiveVideoTerms(_ query: ParsedQuery) -> [String]? {

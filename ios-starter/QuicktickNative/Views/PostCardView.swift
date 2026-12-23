@@ -244,7 +244,7 @@ struct PostCardView: View {
                 // Images, comics and audio cards have no inline
                 // video player to reconcile on each global playback change.
                 guard !Task.isCancelled else { return }
-                guard !showLinkedGallery else { stopPlayback(); return }
+                guard !showLinkedGallery, !(fullBleed && post.hasMegaFolder == true) else { stopPlayback(); return }
                 guard post.isImmersiveMedia else { stopPlayback(); return }
                 guard store.inlinePlaybackID == post.stableID, store.activeTab == playbackTab, store.isForeground, !store.isStudioPresented, !store.isManualVisualScanRunning else { stopPlayback(); return }
                 guard autoplayVideos || manualPlaybackRequested else { stopPlayback(); return }
@@ -266,9 +266,28 @@ struct PostCardView: View {
                 await preparePlayback()
             }
 
+    private var linkedMediaActive: Bool {
+        store.inlinePlaybackID == post.stableID && store.activeTab == playbackTab &&
+        store.isForeground && !store.isStudioPresented && !store.isManualVisualScanRunning &&
+        !showLinkedGallery && !comments && !tags
+    }
+
+    @ViewBuilder private var cardMedia: some View {
+        if fullBleed && post.hasMegaFolder == true {
+            // The Home visibility selector activates one linked-media card.
+            // Keep the original cover on inactive cards and never put a tap
+            // interception layer over the horizontally swipeable gallery.
+            MegaGalleryView(post: linkedGalleryPost, offline: offline, manager: store.downloads,
+                            inline: true, active: linkedMediaActive, autoplay: autoplayVideos)
+                .environmentObject(store)
+        } else {
+            media
+        }
+    }
+
     private var cardContent: some View {
         VStack(spacing: 0) {
-            media.frame(width: mediaSize.width, height: mediaSize.height).clipped().contentShape(Rectangle())
+            cardMedia.frame(width: mediaSize.width, height: mediaSize.height).clipped().contentShape(Rectangle())
                 .background {
                     if playbackTab == 0 || playbackTab == 2 {
                         GeometryReader { geometry in

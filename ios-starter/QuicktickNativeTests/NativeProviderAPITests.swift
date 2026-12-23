@@ -1266,9 +1266,51 @@ final class NativeProviderAPITests: XCTestCase {
         XCTAssertNil(first.values.first?.avatarURL)
         XCTAssertTrue(first.warning?.contains("403") == true)
         let second = try await api.archiveArtistLookup(provider: .coomer, query: "fixture ar", knownPosts: foreign)
-        XCTAssertTrue(second.values.isEmpty)
+        XCTAssertEqual(second.values.map(\.value), ["creator:fanbox:42"], "Previously observed names survive later searches")
         XCTAssertTrue(second.warning?.contains("403") == true)
         XCTAssertEqual(DeniedArchiveDirectoryProtocol.log.snapshot().compactMap { $0.url?.path }, ["/api/v1/creators"])
+    }
+
+    func testAuthorizedArtistDirectoryImportUsesLocalIndexWithoutNetwork() async throws {
+        DeniedArchiveDirectoryProtocol.log.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [DeniedArchiveDirectoryProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let api = QuicktickAPIClient(baseURL: nil, session: session)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let json = #"{"creators":[{"name":"Studio Fixture","service":"fanbox","id":"42","favorited":5},{"name":"Duplicate","service":"fanbox","id":"42"},{"name":"Invalid","service":"fanbox","id":"../unsafe"}]}"#
+        try Data(json.utf8).write(to: url)
+        let count = try await api.importArchiveArtistIndex(provider: .coomer, file: url)
+        XCTAssertEqual(count, 1)
+        let indexCount = await api.archiveArtistIndexCount(provider: .coomer)
+        XCTAssertEqual(indexCount, 1)
+        let result = try await api.archiveArtistLookup(provider: .coomer, query: "studio", knownPosts: [])
+        XCTAssertEqual(result.values.map(\.value), ["creator:fanbox:42"])
+        XCTAssertNil(result.warning)
+        XCTAssertNil(result.values.first?.avatarURL)
+        XCTAssertTrue(DeniedArchiveDirectoryProtocol.log.snapshot().isEmpty)
+        let otherProviderCount = await api.archiveArtistIndexCount(provider: .kemono)
+        XCTAssertEqual(otherProviderCount, 0)
+        try await api.addArchiveArtist(provider: .coomer,
+            profileURL: "https://coomer.st/fanbox/user/51", name: "Second Studio")
+        let manual = try await api.archiveArtistLookup(provider: .coomer, query: "second studio", knownPosts: [])
+        XCTAssertEqual(manual.values.first?.value, "creator:fanbox:51")
+        do {
+            try await api.addArchiveArtist(provider: .coomer,
+                profileURL: "https://example.invalid/fanbox/user/51", name: "Foreign")
+            XCTFail("Foreign profile URLs must be rejected")
+        } catch { }
+    }
+
+    func testLinkedMediaRecognizesCandidateVideoContainersWithoutTreatingArchivesAsVideo() {
+        for ext in ["mp4", "mov", "m4v", "webm", "mkv", "avi", "3gp"] {
+            XCTAssertEqual(MegaGalleryItem.kind(for: ext), "video")
+        }
+        XCTAssertEqual(MegaGalleryItem.kind(for: "wav"), "audio")
+        XCTAssertNil(MegaGalleryItem.kind(for: "zip"))
+        XCTAssertNil(MegaGalleryItem.kind(for: "txt"))
     }
 
     func testArchiveDetailIncludesOuterOriginalsButNotPreviewOnlyFiles() throws {
