@@ -776,6 +776,27 @@ actor QuicktickAPIClient {
         storedArtistIndex(for: provider).count
     }
 
+    /// Merge only profile metadata displayed by the Coomer directory.
+    /// Existing imports keep their labels and favorite counts.
+    func collectCoomerArtists(_ data: Data, from page: URL) throws -> Int {
+        guard CoomerDirectory.allows(page), data.count <= 4 * 1024 * 1024 else {
+            throw APIError.invalidResponse
+        }
+        let rows = try NativeProviderAPI.archiveCreatorEntries(data)
+        guard rows.count <= 5_000 else { throw APIError.invalidResponse }
+        var entries = readArtistIndex(provider: .coomer, observed: false)
+        var seen = Set(entries.map(\.reference))
+        let start = entries.count
+        for row in rows where seen.insert(row.reference).inserted {
+            entries.append(ArchiveCreator(name: row.name, service: row.service, id: row.id, favorites: 0))
+        }
+        guard entries.count <= 250_000 else { throw APIError.server("The saved directory is full.") }
+        if entries.count > start {
+            try writeArtistIndex(entries, provider: .coomer, observed: false)
+        }
+        return entries.count - start
+    }
+
     func importArchiveArtistIndex(provider: Provider, file: URL) throws -> Int {
         guard provider.isArchive, file.isFileURL else { throw APIError.invalidResponse }
         let access = file.startAccessingSecurityScopedResource()
@@ -898,7 +919,11 @@ actor QuicktickAPIClient {
     func archiveArtistLookup(provider: Provider, query: String, knownPosts: [Post]) async throws -> (values: [TagSuggestion], warning: String?) {
         rememberObservedArtists(provider: provider, posts: Array(knownPosts.prefix(300)))
         let imported = readArtistIndex(provider: provider, observed: false)
-        let local = storedArtistIndex(for: provider)
+        var local = storedArtistIndex(for: provider)
+        if provider == .coomer, !imported.isEmpty {
+            var seen = Set(local.map(\.reference))
+            local += cachedCreators(for: provider).filter { seen.insert($0.reference).inserted }
+        }
         let localValues = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? ArchiveCreator.popular(in: local, provider: nil)
             : ArchiveCreator.suggestions(in: local, query: query, provider: nil)
@@ -1036,4 +1061,52 @@ actor QuicktickAPIClient {
     }
 }
 
+enum CoomerDirectory {
+    static let url = NativeProviderAPI.origin(.coomer).appendingPathComponent("artists")
 
+    static func allows(_ page: URL) -> Bool {
+        page.scheme == "https" && page.host?.lowercased() == url.host &&
+        page.user == nil && page.password == nil && page.port == nil &&
+        ["/artists", "/artists/"].contains(page.path(percentEncoded: true))
+    }
+
+    // Run in WebKit's isolated content world on the main directory document.
+    // No extra requests, cookies, HTML or account fields cross the bridge.
+    static let snapshot = #"""
+    (() => {
+      const directory = u => u.origin === 'https://coomer.st' && !u.username && !u.password &&
+        /^\/artists\/?$/.test(u.pathname);
+      if (!directory(new URL(location.href))) return '';
+      const rows = new Map();
+      let next = null;
+      for (const a of document.querySelectorAll('a[href]')) {
+        let u;
+        try { u = new URL(a.href, location.href); } catch { continue; }
+        if (u.origin !== location.origin || u.username || u.password || !a.getClientRects().length) continue;
+        if (directory(u)) {
+          const label = (a.getAttribute('aria-label') || a.title || a.innerText || '').trim();
+          if (u.search && u.search !== location.search && !a.matches('[aria-disabled="true"], .disabled') &&
+              (a.relList.contains('next') || /^next\b/i.test(label) || a.matches('.pagination-button-next'))) {
+            u.hash = '';
+            next = u.href;
+          }
+          continue;
+        }
+        const m = /^\/([^/]+)\/user\/([^/]+)\/?$/.exec(u.pathname);
+        if (!m) continue;
+        let service, id;
+        try { service = decodeURIComponent(m[1]).toLowerCase(); id = decodeURIComponent(m[2]); }
+        catch { continue; }
+        if (!/^[a-z0-9_-]{1,60}$/.test(service) || !id || id.length > 160 || /[:/\\]/.test(id)) continue;
+        const named = a.querySelector('[itemprop="name"], .user-card__name, [class*="__name"], [class*="artist-name"], strong');
+        const lines = (a.innerText || '').split(/\n/).map(x => x.trim()).filter(x => x && x.toLowerCase() !== service);
+        const name = (named?.innerText?.trim() || lines[0] || a.title || a.querySelector('img[alt]')?.alt || '')
+          .replace(/\s+/g, ' ').trim();
+        const key = service + ':' + id;
+        if (name && name.length <= 240 && !rows.has(key)) rows.set(key, {name, service, id});
+        if (rows.size >= 5000) break;
+      }
+      return JSON.stringify({rows: Array.from(rows.values()), next});
+    })()
+    """#
+}

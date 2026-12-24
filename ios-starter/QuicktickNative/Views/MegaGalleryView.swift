@@ -3,6 +3,7 @@ import AVKit
 import Combine
 import ImageIO
 import UIKit
+import ObjectiveC
 import os
 @preconcurrency import MEGASdk
 
@@ -122,7 +123,7 @@ enum MegaGalleryFailure: LocalizedError {
         case .transfer: return "MEGA could not complete the download."
         case .sdk(let code):
             if code == -17 { return "MEGA transfer quota reached. Try again when quota is available." }
-            if code == -22 { return "MEGA requires a valid application key. Configure a QuickTick MEGA app key." }
+            if code == -22 { return "MEGA rejected this SDK request (−22). Check for a QuickTick update." }
             if code == -13 { return "The MEGA share link is incomplete or its decryption key is missing." }
             if code == -14 { return "The MEGA share could not be decrypted. Verify its key." }
             if code == -9 || code == -8 { return "The MEGA share was removed or expired." }
@@ -183,6 +184,39 @@ private final class MegaGalleryTransferDelegate: NSObject, MEGATransferDelegate 
         if error.type == .apiOk { continuation.yield(1); continuation.finish() }
         else { continuation.finish(throwing: MegaGalleryFailure.sdk(Int(error.type.rawValue))) }
     }
+}
+
+/// The pinned MegaApi (8775533) ignores appKey, but the iOS binding
+/// still takes a nonoptional NSString. A writable database path matters:
+/// getChildren_internal returns an empty list without a node table.
+final class MegaSessionDirectory {
+    let url: URL
+    @MainActor private static var lifetimeKey: UInt8 = 0
+
+    private static let root: URL = {
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent("QuickTickMegaSessions", isDirectory: true)
+        // Runs once before the first session. Drop leftovers from an interrupted launch.
+        try? manager.removeItem(at: folder)
+        return folder
+    }()
+
+    init() throws {
+        url = Self.root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+    }
+
+    @MainActor func makeSDK() throws -> MEGASdk {
+        guard let api = MEGASdk(appKey: "", userAgent: "QuickTick", basePath: url.path) else {
+            throw MegaGalleryFailure.unavailable
+        }
+        // Retain the directory through outstanding SDK callbacks and database shutdown.
+        objc_setAssociatedObject(api, &Self.lifetimeKey, self, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return api
+    }
+
+    deinit { try? FileManager.default.removeItem(at: url) }
 }
 
 @MainActor
@@ -359,13 +393,7 @@ private final class MegaGalleryModel: ObservableObject {
         sdk?.httpServerStop()
         sdk?.logout()
         sdk = nil; publicNode = nil; items = []; truncated = false; currentFolder = index
-        // Use the app's registered key when configured; never borrow a key
-        // from the MEGA reference apps. The SDK reports an explicit -22 if
-        // an empty or invalid key is rejected by the service.
-        let configured = Bundle.main.object(forInfoDictionaryKey: "QUICKTICK_MEGA_APP_KEY") as? String ?? ""
-        let key = configured.hasPrefix("$(") ? "" : configured.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { throw MegaGalleryFailure.sdk(-22) }
-        guard let api = MEGASdk(appKey: key, userAgent: "QuickTick") else { throw MegaGalleryFailure.unavailable }
+        let api = try MegaSessionDirectory().makeSDK()
         sdk = api
         do {
             let link = folders[index]

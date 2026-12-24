@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import WebKit
 
 struct NativeSearchBar: View {
     @EnvironmentObject private var store: AppStore
@@ -23,6 +24,7 @@ struct NativeSearchBar: View {
     @State private var loaded = false
     @State private var showRedgifsNiches = false
     @State private var showArchiveArtistSetup = false
+    @State private var showCoomerDirectory = false
     init(immersive: Bool = false, focusRequested: Binding<Bool> = .constant(false)) {
         self.immersive = immersive; _focusRequested = focusRequested
     }
@@ -78,6 +80,14 @@ struct NativeSearchBar: View {
     private var searchForm: some View {
         VStack(alignment: .leading, spacing: 16) {
             inputRow
+            if store.selectedProvider == .coomer, form.archiveCreatorReference == nil {
+                Button("Collect Coomer artists", systemImage: "person.2.badge.plus") {
+                    focused = false
+                    showCoomerDirectory = true
+                }
+                .font(.subheadline.weight(.semibold))
+                .accessibilityIdentifier("collect-coomer-artists")
+            }
             if store.selectedProvider == .rule34 || isArchive { autocompleteRow }
             if isArchive {
                 archiveVideoPredictions
@@ -113,6 +123,9 @@ struct NativeSearchBar: View {
             queryEditingControls
             submitButton
         }.padding(20)
+            .sheet(isPresented: $showCoomerDirectory, onDismiss: { suggestionRetry += 1 }) {
+                CoomerDirectorySheet(api: store.api)
+            }
             .sheet(isPresented: $showArchiveArtistSetup, onDismiss: { suggestionRetry += 1 }) {
                 ArchiveArtistSetupView(provider: store.selectedProvider).environmentObject(store)
             }
@@ -451,7 +464,9 @@ struct NativeSearchBar: View {
                     suggestionRetry += 1
                 }
                 .accessibilityIdentifier("archive-artist-retry")
-                Text("You can still search post titles. Access restrictions are not bypassed.")
+                Text(store.selectedProvider == .coomer
+                     ? "Choose Collect Coomer artists to save names from the directory for future searches."
+                     : "You can still search post titles. Access restrictions are not bypassed.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         } else if suggestionsFinished && !browsingPopularArtists {
@@ -768,8 +783,13 @@ private struct ArchiveArtistSetupView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Initialize or update") {
-                    Button("Open provider website", systemImage: "safari") { showWebsite = true }
-                        .disabled(busy)
+                    if provider == .coomer {
+                        Button("Collect Coomer artists", systemImage: "person.2.badge.plus") { showWebsite = true }
+                            .disabled(busy)
+                    } else {
+                        Button("Open provider website", systemImage: "safari") { showWebsite = true }
+                            .disabled(busy)
+                    }
                     Button("Import directory JSON", systemImage: "square.and.arrow.down") { choosingFile = true }
                         .disabled(busy)
                     Button("Refresh provider directory", systemImage: "arrow.clockwise") {
@@ -794,12 +814,18 @@ private struct ArchiveArtistSetupView: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) {
                 Button("Done") { dismiss() }.disabled(busy)
             } }
-            .sheet(isPresented: $showWebsite) {
-                NavigationStack {
-                    SourceWebsiteView(url: NativeProviderAPI.origin(provider))
-                        .navigationTitle(provider.displayName)
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { showWebsite = false } } }
+            .sheet(isPresented: $showWebsite, onDismiss: {
+                Task { count = await store.api.archiveArtistIndexCount(provider: provider) }
+            }) {
+                if provider == .coomer {
+                    CoomerDirectorySheet(api: store.api)
+                } else {
+                    NavigationStack {
+                        SourceWebsiteView(url: NativeProviderAPI.origin(provider))
+                            .navigationTitle(provider.displayName)
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { showWebsite = false } } }
+                    }
                 }
             }
             .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.json, .plainText], allowsMultipleSelection: false) { result in
@@ -840,5 +866,168 @@ private struct ArchiveArtistSetupView: View {
             count = await store.api.archiveArtistIndexCount(provider: provider)
             status = "Saved \(imported.formatted()) artists."
         } catch { status = error.localizedDescription }
+    }
+}
+
+private struct CoomerDirectorySheet: View {
+    let api: QuicktickAPIClient
+    @Environment(\.dismiss) private var dismiss
+    @State private var count = 0
+    @State private var status = "Opening the artist directory…"
+    @State private var advance = true
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("\(count) saved artists").font(.headline)
+                    Text(status).font(.caption).foregroundStyle(.secondary)
+                    Toggle("Follow Next links automatically", isOn: $advance).font(.subheadline)
+                }.padding(.horizontal)
+                CoomerDirectoryBrowser(api: api, count: $count, status: $status, advance: $advance)
+            }
+            .navigationTitle("Collect Coomer artists")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .task { count = await api.archiveArtistIndexCount(provider: .coomer) }
+        }
+    }
+}
+
+private struct CoomerDirectoryBrowser: UIViewRepresentable {
+    let api: QuicktickAPIClient
+    @Binding var count: Int
+    @Binding var status: String
+    @Binding var advance: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: .zero, configuration: configuration)
+        web.navigationDelegate = context.coordinator
+        web.load(URLRequest(url: CoomerDirectory.url))
+        return web
+    }
+
+    func updateUIView(_ web: WKWebView, context: Context) {}
+
+    static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
+        coordinator.task?.cancel()
+        web.navigationDelegate = nil
+        web.stopLoading()
+    }
+
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
+        let owner: CoomerDirectoryBrowser
+        var task: Task<Void, Never>?
+        private var visited = Set<URL>()
+        private var remaining = 19
+
+        init(_ owner: CoomerDirectoryBrowser) { self.owner = owner }
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            guard action.targetFrame?.isMainFrame == true,
+                  let url = action.request.url, CoomerDirectory.allows(url) else { return .cancel }
+            return .allow
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+            guard response.isForMainFrame, let http = response.response as? HTTPURLResponse,
+                  let url = http.url, CoomerDirectory.allows(url), (200..<300).contains(http.statusCode),
+                  http.mimeType == "text/html" else {
+                task?.cancel()
+                owner.status = "The directory is unavailable. Previously saved artists are still searchable."
+                return .cancel
+            }
+            return .allow
+        }
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            task?.cancel()
+            owner.status = "Loading artists from this page…"
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            if (error as NSError).code != NSURLErrorCancelled { owner.status = "Could not open the directory. Try again later." }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            task?.cancel()
+            owner.status = "The directory stopped loading. Saved names are still available."
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            task?.cancel()
+            task = Task { [weak self, weak webView] in
+                guard let self, let webView else { return }
+                do { try await self.collect(webView) }
+                catch {
+                    if !Task.isCancelled { self.owner.status = "Could not read or save this page. Previously saved artists are still available." }
+                }
+            }
+        }
+
+        private func readPage(_ web: WKWebView) async throws -> String {
+            try await withCheckedThrowingContinuation { continuation in
+                web.evaluateJavaScript(CoomerDirectory.snapshot, in: nil, in: .defaultClient) { result in
+                    switch result {
+                    case .success(let value): continuation.resume(returning: value as? String ?? "")
+                    case .failure(let error): continuation.resume(throwing: error)
+                    }
+                }
+            }
+        }
+
+        private func collect(_ web: WKWebView) async throws {
+            var last = ""
+            var stable = 0
+            var empty = 0
+            // Keep watching while the sheet is open for late-rendered results,
+            // searches and client-side pagination. Write only changed pages.
+            while !Task.isCancelled {
+                try await Task.sleep(for: .milliseconds(800))
+                guard let page = web.url, CoomerDirectory.allows(page), !web.isLoading else { return }
+                visited.insert(page)
+                let json = try await readPage(web)
+                try Task.checkCancellation()
+                guard web.url == page, !json.isEmpty, json.utf8.count <= 4 * 1024 * 1024 else { continue }
+                if json == last {
+                    stable += 1
+                } else {
+                    last = json
+                    stable = 0
+                }
+                guard let data = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                      let rows = data["rows"] as? [[String: String]] else { return }
+                guard !rows.isEmpty else {
+                    empty += 1
+                    if empty == 6 { owner.status = "No profiles visible yet. Try searching in the directory below." }
+                    continue
+                }
+                empty = 0
+                if stable == 0 {
+                    let payload = try JSONSerialization.data(withJSONObject: rows)
+                    let added = try await owner.api.collectCoomerArtists(payload, from: page)
+                    let total = await owner.api.archiveArtistIndexCount(provider: .coomer)
+                    try Task.checkCancellation()
+                    owner.count = total
+                    owner.status = "\(added) new artists saved from this page. Tap Done to search locally."
+                }
+                guard stable >= 2, owner.advance, !web.scrollView.isDragging, !web.scrollView.isDecelerating,
+                      let href = data["next"] as? String, let next = URL(string: href),
+                      CoomerDirectory.allows(next), !visited.contains(next) else { continue }
+                if remaining == 0 {
+                    owner.status = "20 pages collected. Turn automatic paging back on to continue."
+                    owner.advance = false
+                    remaining = 20
+                    continue
+                }
+                remaining -= 1
+                web.load(URLRequest(url: next))
+                return
+            }
+        }
     }
 }

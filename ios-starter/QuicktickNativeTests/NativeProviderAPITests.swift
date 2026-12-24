@@ -1304,6 +1304,48 @@ final class NativeProviderAPITests: XCTestCase {
         } catch { }
     }
 
+    func testCoomerWebDirectoryMergesPagesAndSearchesWithoutLiveAccess() async throws {
+        DeniedArchiveDirectoryProtocol.log.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [DeniedArchiveDirectoryProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let api = QuicktickAPIClient(baseURL: nil, session: session)
+        let unavailable = try await api.archiveArtistLookup(provider: .coomer, query: "angel", knownPosts: [])
+        XCTAssertNotNil(unavailable.warning)
+        let first = Data(#"[{"name":"Angel Studio","service":"onlyfans","id":"123"},{"name":"Duplicate","service":"onlyfans","id":"123"},{"name":"Invalid","service":"fanbox","id":"../invalid"}]"#.utf8)
+        let next = Data(#"[{"name":"Duplicate","service":"onlyfans","id":"123"},{"name":"Angel Two","service":"fansly","id":"123"}]"#.utf8)
+        let one = try await api.collectCoomerArtists(first, from: CoomerDirectory.url)
+        let two = try await api.collectCoomerArtists(next, from: XCTUnwrap(URL(string: "https://coomer.st/artists?o=50")))
+        let repeatCount = try await api.collectCoomerArtists(first, from: CoomerDirectory.url)
+        XCTAssertEqual([one, two, repeatCount], [1, 1, 0])
+        let lookup = try await api.archiveArtistLookup(provider: .coomer, query: "angel", knownPosts: [])
+        XCTAssertNil(lookup.warning)
+        XCTAssertEqual(Set(lookup.values.map(\.value)), ["creator:onlyfans:123", "creator:fansly:123"])
+        XCTAssertTrue(lookup.values.contains { $0.label.contains("Angel Studio") })
+        let other = await api.archiveArtistIndexCount(provider: .kemono)
+        XCTAssertEqual(other, 0)
+        XCTAssertEqual(DeniedArchiveDirectoryProtocol.log.snapshot().count, 1)
+    }
+
+    func testCoomerDirectoryRequiresAnExactFirstPartyDirectoryPage() throws {
+        XCTAssertTrue(CoomerDirectory.allows(try XCTUnwrap(URL(string: "https://coomer.st/artists/?q=studio"))))
+        for raw in ["https://coomer.st.example.org/artists", "https://coomer.st/posts",
+                    "https://user@coomer.st/artists", "https://coomer.st:9443/artists", "http://coomer.st/artists"] {
+            XCTAssertFalse(CoomerDirectory.allows(try XCTUnwrap(URL(string: raw))))
+        }
+    }
+
+    @MainActor func testMegaSessionStartsWithoutRegistrationAndHasIsolatedWritableStorage() throws {
+        let first = try MegaSessionDirectory()
+        let second = try MegaSessionDirectory()
+        XCTAssertNotEqual(first.url, second.url)
+        let marker = first.url.appendingPathComponent("probe")
+        try Data([1]).write(to: marker)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: second.url.appendingPathComponent("probe").path))
+        _ = try first.makeSDK()
+    }
+
     func testMegaFetchSuccessWithInvalidKeyIsNotAnEmptyFolder() {
         XCTAssertNoThrow(try MegaGalleryFailure.validateFolderFetch(invalidKey: false))
         XCTAssertThrowsError(try MegaGalleryFailure.validateFolderFetch(invalidKey: true)) { error in
