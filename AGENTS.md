@@ -1,0 +1,161 @@
+# AGENTS.md — QuickTick / STEAMNX2
+
+**Living engineering handoff.** Read this file before touching the repository. The actual remote source, checked-out commit, and GitHub Actions records override any stale status below. This file must change alongside every feature/fix and whenever new build or regression evidence is discovered.
+
+## 1. Product and priorities
+
+QuickTick is a native, privacy-conscious iPhone/iPad media discovery, playback and offline library app. It connects to user-selected media sources, provides a personalized For You feed and fullscreen viewing, and lets people organize their own accessible media, likes, downloads and recommendations. The optional Create tab runs supported image workflows locally. Wrapped gives users a private, visual recap of their own likes with transparent, evidence-based taste insights.
+
+The user's priorities are native playback, fast first paint, responsive scrolling, reliable offline files, accessible controls and a cinematic interface that maximizes media area. Changes should be incremental, measurable and compatible with existing saved data. Respect authorization, provider access rules, privacy, content rights and the user's explicit filters. Never commit private media, credentials, session tokens, signing material, personal recommendation exports, or MEGA keys/share fragments. Use synthetic test fixtures.
+
+## 2. Start here — active development
+
+<!-- BEGIN LIVE STATUS -->
+**Snapshot: 24 December 2026 (Europe/Berlin), checked against GitHub.**
+
+| Item | Current value |
+|---|---|
+| Repo | [Robertloggiar34yyeeez/Dxzcc](https://github.com/Robertloggiar34yyeeez/Dxzcc) |
+| Active branch | `feat/quicktick-build62-mega-gallery` |
+| Pull request | [#46](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/46), open, unmerged |
+| PR base | `fix/quicktick-build57-media-search` |
+| Latest app-source commit | [a6b6deb](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/a6b6deb3b9eaa10e9eeaa894bf79dcbaadaf3305) |
+| Version / build | 1.4 / 76 |
+| Latest native iOS workflow | [#956](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51614275533), attempt 1, in progress |
+| Runner / toolchain | Apple Silicon `macos-15`, Xcode 26.3 (workflow also allows `macos-26`) |
+| Job | `ios` · 159533957307 |
+| Last observed gate | Swift syntax, project validation and package resolution completed; iPhone archive in progress |
+| Build 76 IPA and tests | No IPA artifact observed yet; archive, simulator build/tests and real device verification pending |
+| Last earlier observed IPA | [#951](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51573373629) had an unsigned IPA artifact, but unit and iPhone UI test gates failed |
+
+Recent runs (numbers are workflow run numbers, not app builds):
+
+| Build / run | Observed outcome |
+|---|---|
+| 76 / [#956](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51614275533) | Running, archive step started. |
+| 75 / [#955](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51613426279) | Cancelled; no steps returned. |
+| 74 / [#954](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51612897394) | Cancelled; no steps returned. |
+| 73 / [#953](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51599274264) | Run failure, iOS job cancelled; no steps returned. |
+| 72 / [#952](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51594231169) | Run failure, iOS job cancelled; no steps returned. |
+| [#951](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51573373629) | Native unit and iPhone UI gates failed. Log download was unavailable on this check; test artifacts still existed at check time. |
+
+**Next action:** inspect #956 through completion before starting another app build. If it fails, capture the first failed step and test/compiler diagnostic. If it succeeds, inspect the unsigned IPA and all native test gates; device behavior still needs separate validation. No verified current release/install or measured performance improvement is claimed here.
+
+Historical README badges and GITHUB-BUILD-STATUS.md are older snapshots. Do not infer current build or branch from them. A docs-only commit may be newer than the app-source commit above; verify its diff and identify the source actually tested by CI.
+<!-- END LIVE STATUS -->
+
+Live links: [Actions](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions), [iOS builds](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/workflows/ios.yml), [PR #46](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/46).
+
+### Before any edit
+
+1. Obtain the live PR/branch head and base, latest relevant workflow runs, job steps and artifact metadata. For a fresh clone, fetch the active branch and check out that actual head; the default branch is behind this stack.
+2. Read this file and any closer AGENTS.md, then inspect the current code and tests for the affected subsystem. Resolve discrepancies before implementing.
+3. Use the remote tree as the base. Some agent workspaces contain only a handoff or partial snapshot. Never upload a complete tree assembled from an incomplete workspace. Use an atomic commit with the observed parent and non-forced expected-head update; on a changed head, fetch again and reconcile.
+4. Follow the user's stacked PR workflow. Normal authorized changes can be pushed to the active branch; do not merge without explicit authorization. No force-push or rewriting published history.
+5. Prefer focused changes. Preserve unrelated prior fixes. Check the active workflow before starting a new run, because new app commits can cancel an existing run for this branch.
+
+## 3. Repository map
+
+Native app: `ios-starter/QuicktickNative/`. Swift 6, SwiftUI/UIKit, AVFoundation, Core ML, iOS 17+. No website UI replacement.
+
+| Area | Key paths (relative to native app) |
+|---|---|
+| App shell, navigation, dock and weekly Wrapped trigger | `Views/RootView.swift`, `Views/AppTheme.swift`, `Views/SupportingViews.swift` |
+| Feed state, filters, favorites, pagination | `Stores/AppStore.swift`, `Views/HomeFeedView.swift`, `Views/NativeSearchBar.swift`, `Models/FeedPresentation.swift` |
+| Fullscreen/inline media, gestures | `Views/ImmersiveFeedView.swift`, `Views/PostCardView.swift`, `Views/NativePlayerSurface.swift`, `Services/PlayerPool.swift`, `Services/FeedPerformance.swift` |
+| Media resolution and images | `Services/MediaResolver.swift`, `Services/MediaImagePipeline.swift`, `Models/Post.swift`, `Views/AnimatedGIFSurface.swift` |
+| Provider routing and metadata | `Models/Provider.swift`, `Services/QuicktickAPIClient.swift`, `Services/NativeProviderAPI.swift`, `Services/QueryParser.swift` |
+| Folder media and local imports | `Views/MegaGalleryView.swift`, `Views/DownloadsFeedView.swift`, `Services/DownloadManager.swift`, `Models/DownloadRecord.swift`, sibling `MegaRuntime/` |
+| Background audio | `Services/BackgroundAudioPlayer.swift`, `Views/FloatingPiPView.swift` |
+| Taste/ranking | `Services/RecommendationEngine.swift`, `Services/SemanticRecommender.swift`, `Services/VisualPreferences.swift`, `Services/VisualAnalysisService.swift`, `Services/TasteConcepts.swift` |
+| Local settings/state and optional sync | `Services/LocalStateStore.swift`, `Services/KeychainStore.swift`, `Services/QuicktickSyncService.swift`, `Services/QuicktickSyncCrypto.swift`, `Views/SettingsView.swift` |
+| Image Studio | `Views/ImageStudioView.swift`, `Services/LocalImageStudio.swift`, `Services/DrawThingsAnimaBridge.swift`, sibling `MirageRuntime/` |
+| Wrapped | `TasteWrappedView` and `TasteWrappedSummary` in `Views/SupportingViews.swift`; favorites and weekly metadata from `Stores/AppStore.swift`; manual entry in Settings and weekly cover in RootView |
+
+Project configuration: `ios-starter/project.yml`, `ios-starter/QuicktickNative.xcodeproj/project.pbxproj`, and `ios-starter/Config/`. Tests: `ios-starter/QuicktickNativeTests/` and `ios-starter/QuicktickNativeUITests/NavigationTests.swift`. Read `ARCHITECTURE.md`, `ios-starter/RECOMMENDER-DESIGN.md`, `ios-starter/IMAGE_STUDIO.md`, `DOWNLOADS.md`, and `SYNC-COMPATIBILITY.md` for deeper context; verify historical assumptions against source.
+
+## 4. Build and test
+
+The canonical workflow is `.github/workflows/ios.yml` (Native iOS build and IPA). PR updates run CI on the feature branch; pushes to main and manual workflow dispatch are supported. The workflow uses Xcode 26.3 on an ARM64 macOS host, an architecture requirement for the pinned native frameworks. It prepares the MEGA SDK and model assets, validates Swift syntax and Xcode project, resolves SwiftPM dependencies, archives the device app, packages/verifies an unsigned IPA, compiles simulator tests, runs unit/iPhone/iPad tests, exports screenshots and log artifacts. Do not substitute Intel/Linux for the native gate.
+
+On a compatible macOS development machine, use the committed Xcode project and exact workflow steps for reproducible builds. Example preflight from repository root:
+
+```bash
+git status --short
+git diff --check
+xcodebuild -version
+test "$(uname -m)" = arm64
+plutil -lint ios-starter/QuicktickNative.xcodeproj/project.pbxproj
+find ios-starter/QuicktickNative -name '*.swift' -type f -print0 | xargs -0 xcrun swiftc -frontend -parse
+```
+
+These preflight checks do not replace compilation and XCTest. Follow the workflow to prepare required dependencies before an archive; preserve lock/pin versions unless specifically upgrading. For simulator tests, use an available simulator UDID and scheme `QuicktickNative`, with the workflow's explicit signing and SwiftPM settings. `scripts/package-archive-ipa.sh` produces the IPA from the real Xcode archive.
+
+For an app change, keep CURRENT_PROJECT_VERSION in project.yml and both applicable project.pbxproj configurations in agreement; check the live version and increment for a new build. Do not increment for a documentation-only update. For user installation use the correct run's `QuickTick-1.4-unsigned-IPA` artifact; uploading an artifact before tests does not imply success. The IPA is unsigned. The retention workflow `keep-three-builds.yml` removes older artifacts, so confirm availability at time of download. Other artifacts: `iphone-test-log`, `native-test-results`.
+
+Validation checklist:
+- Swift syntax, compile, unit tests, UI tests, package validation and relevant targeted regression tests.
+- Verify on a small iPhone, larger iPhone, and iPad / landscape where applicable; simulator coverage does not verify hardware memory, model resources or live network access.
+- For performance changes, measure startup/first-frame time, memory, active players and request count versus a comparable previous build; do not claim a speedup from code changes alone.
+- If Xcode or a device is absent locally, record which checks were actually run and defer the native checks to CI. Never fabricate a test pass.
+
+## 5. Design and engineering invariants
+
+- Keep navigation intuitive and controls within safe, hit-testable areas; test with dock, mini player, keyboard, portrait/landscape and larger Dynamic Type. Preserve transparent on-media overlays instead of occupying the viewing area.
+- Keep the active player and nearby preparation bounded. Cancel obsolete work on swipes and tab/feed transitions, deduplicate requests, release inactive resources, use poster-first loading and avoid decoding/preparing a whole feed at once.
+- Persist local state atomically and maintain stable media/creator identity. Search/filter state must stay consistent with the visible selection; explicit filters win over recommendations. Never silently expand an explicit query.
+- Save complete, validated file bytes; preserve originals for still images; show accurate local video first-frame artwork when available. Never label preview, partial file or inaccessible stream as a finished download.
+- Use provider-scoped credentials and authorized paths only. Keep availability failures honest. Do not bypass access controls, rights restrictions or transfer limits. Treat network/host/authorization issues separately from native UI issues.
+- Recommendation inference should be local/idle/bounded, preserve visible ordering and honor user exclusions. Never infer sensitive identity or present a guess as a fact. Use observable, repeat-count-backed taste themes.
+- Wrapped is an original cinematic editorial experience: full-bleed liked artwork, dark luxury palette, artwork-driven blur/color, large headings, slow zooms, crossfades, minimal controls, private reveal and a Reduce Motion path. Use actual available metadata and liked posts, retain clear period and evidence. Keep sample/mockup data separate from real likes; never expose private posts automatically or in public build artifacts.
+
+## 6. Recent implementation record and unresolved verification
+
+| Build | Landed changes | Verification / next check |
+|---|---|---|
+| 72–73 | Adjacent poster warming, inactive-player release, selected-page-only folder gallery, cancellation on fast swipes, local still originals and first-frame video artwork, action reachability and search improvements. | Recheck swipe/vertical scroll, real authorized folder playback, offline complete files, first-frame generation, filters and memory. No global player/memory ceiling established. |
+| 74 | Bulk Share/Delete occupy real layout above scrolling content; both visible, 44pt targets; selection toolbar conflict reduction, explicit delete cancellation and UI regression. Runner default switched to macOS 15. | Runs #954 and later #955 cancelled before recorded steps. Verify selection with dock/mini player, large Dynamic Type; share sheet and delete confirm/cancel. |
+| 75 | Wrapped cover privacy, personalized count, up to five sampled likes, complete liked gallery, category rankings and recurring taste summary; canonical duplicates counted once per post. | Cancelled #955; check empty, one and many likes, weekly versus all-time behavior and accurate counts. |
+| 76 | Full-bleed Wrapped art, blurred extension, editorial counts/headings, crossfade/slow zoom, grain and translucent controls; Reduce Motion support. | #956 in progress at snapshot. Current app navigation swipe/manual; autoplay preview shown in chat is illustrative and not committed app behavior. Validate text legibility, aspect ratios, accessibility and memory during recap. |
+
+Open issues from user reports or previous handoff (do not claim fixed without reproduction):
+- Slow startup / too many concurrent video loads and crashes: compare measured first-frame, memory and active-player counts with earlier builds.
+- Folder media startup and offline playback: verify authorized test folder, one selected page, vertical/horizontal gesture balance, and no leaked keys.
+- Download preview accuracy and reachability: run on-device offline play/seek and share/delete tests, include still images, HLS or nonzero track starts where permitted.
+- Artist search and filters: confirm exact creator identity and selection state, empty cache and error recovery using synthetic/authorized fixtures.
+- Workflow #951 test failures: old handoff mentioned an Eporner candidate and adaptive landscape viewport failure; verify artifact diagnostics before attributing a root cause. Current job log retrieval unavailable; do not copy unverified hypotheses into the failure record as facts.
+- Wrapped visual changes: no native visual verification yet.
+
+## 7. Incident procedure
+
+When a build fails, inspect the run's head SHA, run attempt, job status, runner allocation, first non-success step, relevant logs and artifacts. Distinguish:
+- **No runner/queued/cancelled with no steps:** scheduling or cancellation, no evidence of a compiler error; check concurrency and runner availability. Retry only when appropriate and preserve stable ARM64/Xcode configuration.
+- **Compiler/package/archive failure:** capture the first actionable error and exact file/line if available; fix the actual cause, add a targeted check and rerun.
+- **Unit/UI test failure:** capture test names and assertions from the relevant log/xcresult; compare to user-facing regression. Do not weaken tests to make CI green.
+- **IPA emitted but tests failed:** available unsigned binary is unverified; do not label it a successful tested build.
+- **Live provider/device failure:** collect reproducible steps, authorized fixture, app version, offline/online context, expected and actual behavior. Do not log secrets or user content.
+
+## 8. Mandatory living-document maintenance
+
+**Every coding agent must update this repository-root AGENTS.md.** It is the handoff, not a static README.
+
+- Before coding, refresh section 2 against the live branch and CI, including source SHA/run number/run ID/attempt, status, first failing gate or last verified gate and artifact availability.
+- In the same app-code commit, update section 6 (or append one compact entry) with version, what changed, relevant paths, tests and outstanding checks. Update product/architecture sections when the scope changes. Do not duplicate old prose or claim success prematurely.
+- After push, check the newly associated workflow and record its actual ID/link and observed result. On later success, cancellation or failure, refresh the status and incident details. If the agent cannot stay until completion, explicitly record pending work and where to resume.
+- For a new incident add: UTC or local timestamp/timezone, build and source SHA, run/attempt/job URL, expected vs actual, first diagnostic, evidence availability, root cause confidence, corrective action, test and remaining validation. Keep historical records compact and accurate; do not erase unresolved issues.
+- Only use `[skip ci]` on follow-up commits proven to modify documentation alone, so status-only writes do not unnecessarily cancel active build jobs or consume macOS capacity. This can leave required checks pending on the documentation head; before any final merge, obtain authorization and run the required checks for the intended merge commit. Never skip CI for code/config/dependency changes.
+- For docs-only status maintenance preserve the last app-bearing commit SHA and its real run. Do not invent a new build number or workflow number. Never modify other files from a status-only job or force an update.
+- If an external status check discovers a new run/failure, update only the verified status/history lines; skip the commit when nothing meaningful changed. Re-fetch before a write and stop on branch conflicts. If the active PR closes or moves, verify the new intended branch rather than guessing.
+- Deliver a concise final report to the user with changed behavior, actual commit/run links, test status and what remains unverified.
+
+### New entry template
+
+```markdown
+- Build NN / app source SHA / workflow #NNN (run ID, attempt):
+  - Changed: ...
+  - Files: ...
+  - Checks actually run: ...
+  - CI evidence / first failure: ...
+  - Artifact and device verification: ...
+  - Next: ...
+```
