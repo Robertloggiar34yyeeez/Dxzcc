@@ -31,12 +31,12 @@ The user's priorities are native playback, fast first paint, responsive scrollin
 | Active branch | `feat/quicktick-build62-mega-gallery` |
 | Pull request | [#46](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/46), open, unmerged |
 | PR base | `fix/quicktick-build57-media-search` |
-| Latest app-source commit | [22e1071](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/22e10719924bfc5d4f26f636144dd0125e5881ee) (CI source before this documentation-only update) |
+| Latest app-source commit | [38a238b](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/38a238b4c1bbe4343506dd110824e3abbaf22267) |
 | Version / build | 1.4 / 78 (verified in `project.yml` and both app project configurations) |
-| Latest native iOS workflow | [#957 / 51643318095](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095), attempt 1, in progress |
+| Latest native iOS workflow | [#958 / 51665993246](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51665993246), pending at first check, no jobs or artifacts yet. Check unit gate and device tests next. |
 | Runner / toolchain | Apple Silicon `macos-15`, Xcode 26.3 (workflow also allows `macos-26`) |
-| Job | [ios · 159631887019](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095/job/159631887019), attempt 1 |
-| Last observed gate / first failure | Archive, packaging, IPA upload and simulator test compilation passed (26–29). First failure at step 30 (`Native unit tests gate`) on 24 Dec 2026 at 19:18:37 UTC. iPhone tests running (31), iPad pending (33). |
+| Build 77 job | [ios · 159631887019](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095/job/159631887019), attempt 1 |
+| Build 77 last observed gate / first failure | Archive, packaging, IPA upload and simulator test compilation passed (26–29). First failure at step 30 (`Native unit tests gate`) on 24 Dec 2026 at 19:18:37 UTC. iPhone tests running (31), iPad pending (33). |
 | Build 77 evidence | [QuickTick-1.4-unsigned-IPA](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095/artifacts/17793541880) listed, unexpired. Metadata only. Job log unavailable and no test artifacts listed yet. Screenshots and device validation pending. |
 | Last earlier observed IPA | [#951](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51573373629) had an unsigned IPA artifact, but unit and iPhone UI test gates failed |
 
