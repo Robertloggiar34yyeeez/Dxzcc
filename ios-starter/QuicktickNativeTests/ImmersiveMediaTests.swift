@@ -225,6 +225,16 @@ final class ImmersiveMediaTests: XCTestCase {
         let posts = ["video", "gif", "image", "", "VIDEO", "GIF"].enumerated().map { Post(key: "test:\($0.offset)", id: String($0.offset), provider: "Rule34", type: $0.element) }
         XCTAssertEqual(posts.filter(\.isImmersiveMedia).map(\.type), ["video", "gif", "VIDEO", "GIF"])
     }
+    @MainActor func testRetiringAFeedPlayerDetachesItsVideoItem() {
+        let pool = PlayerPool()
+        let url = URL(fileURLWithPath: "/tmp/inactive-video.mp4")
+        let retired = pool.player(for: "old", url: url)
+        XCTAssertNotNil(retired.currentItem)
+        pool.retain(["visible"])
+        XCTAssertNil(retired.currentItem)
+        XCTAssertEqual(pool.count, 0)
+    }
+
     @MainActor func testPlayerPoolReusesPreparedClipAndBoundsMemory() {
         let pool = PlayerPool()
         let url = URL(fileURLWithPath: "/tmp/clip.mp4")

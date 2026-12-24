@@ -195,6 +195,34 @@ private actor WebmasterRouteHealth {
     }
 }
 
+/// Share URLs include private link fragments. Keep them out of Post,
+/// logs and persistence. A stale entry is never reused on explicit retry.
+final class RecentMegaLinks: @unchecked Sendable {
+    static let shared = RecentMegaLinks()
+    private let lock = NSLock()
+    private var entries: [String: (links: [MegaShareLink], expires: Date)] = [:]
+
+    func remember(_ links: [MegaShareLink], group: String, now: Date = .now) {
+        guard !links.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        entries = entries.filter { $0.value.expires > now }
+        if entries.count >= 64, entries[group] == nil,
+           let oldest = entries.min(by: { $0.value.expires < $1.value.expires })?.key {
+            entries.removeValue(forKey: oldest)
+        }
+        entries[group] = (links, now.addingTimeInterval(120))
+    }
+
+    func take(_ group: String?, now: Date = .now) -> [MegaShareLink]? {
+        guard let group else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries.removeValue(forKey: group), entry.expires > now else { return nil }
+        return entry.links
+    }
+}
+
 enum NativeProviderAPI {
     static let userAgent = "QuickTickNative/1.0"
     // nHentai requests specifically ask clients for an identifying UA; keep
@@ -795,25 +823,25 @@ enum NativeProviderAPI {
     /// stream. This uses the same guest transport as the official web player,
     /// and never treats 403/verification HTML as an authorized stream.
     static func hanimeHLSResolve(session: URLSession, post: Post,
-                                 variant: Int = 0) async throws -> ResolvedMedia {
+                                 variant: Int = 0, forDownload: Bool = false) async throws -> ResolvedMedia {
         guard post.id.count <= 160,
               post.id.range(of: #"^[a-z0-9]+(?:-[a-z0-9]+)*$"#, options: .regularExpression) != nil else {
             throw APIError.invalidResponse
         }
         do {
-            return try await hanimeHLSHandshake(session: session, slug: post.id, variant: variant)
+            return try await hanimeHLSHandshake(session: session, slug: post.id, variant: variant, forDownload: forDownload)
         } catch APIError.providerStatus(.hanime, 403) {
             throw APIError.server(HanimeGeneratedAPI.nativeAccessDeniedMessage)
         } catch APIError.server(let message) where message.contains("HLS playlist") {
             // Signed HLS paths can expire between the handshake and the first
             // request. Retry the legitimate first-party handshake once before
             // surfacing an unavailable stream to native playback.
-            return try await hanimeHLSHandshake(session: session, slug: post.id, variant: variant)
+            return try await hanimeHLSHandshake(session: session, slug: post.id, variant: variant, forDownload: forDownload)
         }
     }
 
     private static func hanimeHLSHandshake(session: URLSession, slug: String,
-                                           variant: Int = 0) async throws -> ResolvedMedia {
+                                           variant: Int = 0, forDownload: Bool = false) async throws -> ResolvedMedia {
         let time = Int(Date().timeIntervalSince1970)
         let timestamp = String(time)
         let signature = SHA256.hash(data: Data(
@@ -879,10 +907,24 @@ enum NativeProviderAPI {
         // After a genuine AVPlayer failure, request a fresh handshake and
         // step down through the advertised variants without probing/using up
         // the playlist URL. Normal first playback still picks best quality.
-        let selected = playable[min(max(0, variant), playable.count - 1)]
+        let selected = try hanimeSource(playable, variant: variant, forDownload: forDownload)
         let extensionName = selected.pathExtension.lowercased()
         return ResolvedMedia(mediaUrl: selected.absoluteString,
                              type: ["mp4", "m4v"].contains(extensionName) ? "video" : "hls")
+    }
+
+    // Resolution order for watching stays quality-first. For offline use
+    // prefer an actual file when the provider advertises one alongside HLS.
+    static func hanimeSource(_ urls: [URL], variant: Int, forDownload: Bool) throws -> URL {
+        var seen = Set<URL>()
+        let choices = urls.filter { HanimeGeneratedAPI.permittedStreamURL($0) && seen.insert($0).inserted }
+        guard !choices.isEmpty else { throw APIError.invalidResponse }
+        var ranked = choices
+        if forDownload, let index = ranked.firstIndex(where: { ["mp4", "m4v"].contains($0.pathExtension.lowercased()) }) {
+            let file = ranked.remove(at: index)
+            ranked.insert(file, at: 0)
+        }
+        return ranked[min(max(0, variant), ranked.count - 1)]
     }
 
     /// Prefer native AVPlayer for catalog entries that legitimately include a
@@ -2815,7 +2857,8 @@ extension NativeProviderAPI {
         let pageURL = "\(prefix)/\(service)/user/\(user)/post/\(id)"
         let published = text(row["published"])
         let timestamp = dateFormatter.date(from: published)?.timeIntervalSince1970
-        let hasMegaFolder = !immersive && !videosOnly && !archiveMegaLinks(payload).isEmpty
+        let links = immersive || videosOnly ? [] : archiveMegaLinks(payload)
+        let hasMegaFolder = !links.isEmpty
         var seen = Set<String>()
         var summarySeen = Set<String>()
         var summaries: [PostAttachmentSummary] = []
@@ -2899,6 +2942,9 @@ extension NativeProviderAPI {
             post.createdAt = timestamp
             post.hasMegaFolder = true
             if locallyMatching.allSatisfy({ containsKeyword($0, in: post) }) { limited.append(post) }
+        }
+        if hasMegaFolder, let group = limited.first(where: { $0.hasMegaFolder == true })?.linkedMediaGroupID {
+            RecentMegaLinks.shared.remember(links, group: group)
         }
         return limited
     }

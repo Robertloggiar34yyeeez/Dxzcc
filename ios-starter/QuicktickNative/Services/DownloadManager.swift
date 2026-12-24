@@ -63,6 +63,8 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
     private var preparing: [String: Preparation] = [:]
     private var deleting = Set<String>()
     private var verifying = Set<String>()
+    private var frameQueue: [DownloadRecord] = []
+    private var frameWorker: Task<Void, Never>?
     private var refreshedPornhubTransfers = Set<String>()
     private var hanimeVariantAttempts: [String: Int] = [:]
     nonisolated private let progressGate = DownloadProgressGate()
@@ -90,7 +92,12 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
     init(resolver: MediaResolver, directory: URL? = nil, loadMangaPages: LoadMangaPages? = nil, resolveSource: ResolveSource? = nil) {
         self.loadMangaPages = loadMangaPages ?? { try await QuicktickAPIClient().mangaPages(bookID: $0) }
         self.resolveSource = resolveSource ?? { post, refresh, variant in
-            try await resolver.resolve(post, refresh: refresh, hanimeVariant: variant)
+            // Downloads need their own signed source. Refreshing the shared
+            // playback flight would cancel the episode currently on screen.
+            if post.providerKey == .hanime, URL(string: post.mediaUrl)?.isFileURL != true {
+                return try await resolver.api.resolveHanimeDownload(post, variant: variant)
+            }
+            return try await resolver.resolve(post, refresh: refresh, hanimeVariant: variant)
         }
         root = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Quicktick/Downloads")
         super.init()
@@ -274,14 +281,11 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
                     let asset = mediaHeaders.isEmpty ? AVURLAsset(url: url)
                         : AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": mediaHeaders])
                     let configuration = AVAssetDownloadConfiguration(asset: asset, title: record.title)
-                    if post.providerKey != .hanime {
-                        let selection = try await asset.load(.preferredMediaSelection)
-                        configuration.primaryContentConfiguration.mediaSelections = [selection]
-                        guard isPreparing(key, id: preparationID) else { return }
-                    }
-                    // Leaving Hanime's media selection unset lets AVFoundation
-                    // select its defaults inside the actual download. Loading
-                    // preferredMediaSelection first can probe a short-lived URL.
+                    // Select audio and video on the same asset handed to the
+                    // download task. Never perform a separate playlist GET.
+                    let selection = try await asset.load(.preferredMediaSelection)
+                    configuration.primaryContentConfiguration.mediaSelections = [selection]
+                    guard isPreparing(key, id: preparationID) else { return }
                     let transfer = hlsSession.makeAssetDownloadTask(downloadConfiguration: configuration)
                     task = transfer
                 } else {
@@ -313,9 +317,18 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
                 task.resume()
                 // Artwork is independent of the transfer. Do not keep the
                 // preparation lock held while the thumbnail request runs.
-                Task { await cacheThumbnail(record) }
+                if post.isAudio { Task { await cacheThumbnail(record) } }
             } catch {
                 guard isPreparing(key, id: preparationID) else { return }
+                if post.providerKey == .hanime, !Task.isCancelled,
+                   HanimeTransferRetryPolicy.canRetry(reason: error.localizedDescription, attempts: hanimeVariant),
+                   let networkError = error as? URLError,
+                   networkError.code == .timedOut || networkError.code == .networkConnectionLost {
+                    preparing.removeValue(forKey: key)
+                    hanimeVariantAttempts[key] = 1
+                    download(post, refreshSource: true, hanimeVariant: 1)
+                    return
+                }
                 var record = pending
                 record.state = .failed; record.errorMessage = error.localizedDescription; upsert(record)
             }
@@ -448,7 +461,7 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
         var record = DownloadRecord(key: key, provider: post.provider, postID: post.id,
             title: post.displayTitle ?? previous?.title ?? post.id, tags: post.tags,
             thumbnailRemoteURL: post.hanimeEpisodeArtwork(showPoster: ""),
-            thumbnailLocalPath: previous?.thumbnailLocalPath, localMediaPath: destination.path,
+            thumbnailLocalPath: nil, localMediaPath: destination.path,
             kind: .file, state: .complete, progress: 1, createdAt: .now)
         record.mediaType = "video"
         record.pageURL = post.pageUrl
@@ -669,11 +682,75 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
         records[index] = record
     }
     private func upsert(_ record: DownloadRecord) {
+        let newCompletion = record.state == .complete && !records.contains {
+            $0.key == record.key && $0.state == .complete && $0.createdAt == record.createdAt
+        }
         if let index = records.firstIndex(where: { $0.key == record.key }) { records[index] = record } else { records.insert(record, at: 0) }
         records = Self.newestFirst(records)
         save()
         catalogDidChange.send()
+        if newCompletion && !metadataFailed { requestFirstFrame(record) }
     }
+
+    // New transfers share a single decoder. Old posters are replaced lazily
+    // when a saved clip first becomes visible, never all at app launch.
+    func requestFirstFrame(_ record: DownloadRecord) {
+        guard record.state == .complete, record.offlinePost?.type == "video",
+              !frameQueue.contains(where: { $0.key == record.key && $0.createdAt == record.createdAt }) else { return }
+        if let path = record.thumbnailLocalPath, URL(fileURLWithPath: path).lastPathComponent.hasPrefix("first-frame-"),
+           FileManager.default.fileExists(atPath: path) { return }
+        frameQueue.append(record)
+        guard frameWorker == nil else { return }
+        frameWorker = Task(priority: .utility) { [weak self] in
+            while let self, let next = self.frameQueue.first {
+                await self.storeFirstFrame(next)
+                self.frameQueue.removeFirst()
+            }
+            self?.frameWorker = nil
+        }
+    }
+
+    private func storeFirstFrame(_ record: DownloadRecord) async {
+        func isCurrent() -> Bool {
+            !deleting.contains(record.key) && records.contains {
+                $0.key == record.key && $0.createdAt == record.createdAt &&
+                $0.state == .complete && $0.localMediaPath == record.localMediaPath
+            }
+        }
+        guard isCurrent(), let path = record.localMediaPath,
+              let jpeg = await Self.firstFrameJPEG(URL(fileURLWithPath: path)), isCurrent() else { return }
+        let folder = root.appendingPathComponent(Self.safeName(record.key), isDirectory: true)
+        let file = folder.appendingPathComponent("first-frame-" + UUID().uuidString + ".jpg")
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try jpeg.write(to: file, options: .atomic)
+            update(record.key) { $0.thumbnailLocalPath = file.path }
+        } catch { /* A missing poster must never invalidate verified media. */ }
+    }
+
+    nonisolated static func firstFrameJPEG(_ url: URL) async -> Data? {
+        guard url.isFileURL else { return nil }
+        let asset = AVURLAsset(url: url)
+        guard (try? await asset.load(.hasProtectedContent)) == false else { return nil }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.maximumSize = CGSize(width: 1080, height: 1080)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        defer { generator.cancelAllCGImageGeneration() }
+        var frame = try? await generator.image(at: .zero)
+        if frame == nil {
+            // Some tracks start slightly after the movie timeline begins.
+            generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
+            frame = try? await generator.image(at: .zero)
+        }
+        let data = NSMutableData()
+        guard let frame, let writer = CGImageDestinationCreateWithData(data as CFMutableData, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(writer, frame.image, [kCGImageDestinationLossyCompressionQuality: 0.86] as CFDictionary)
+        guard CGImageDestinationFinalize(writer) else { return nil }
+        return data as Data
+    }
+
     /// Persist and display one chronological list across every provider.
     /// Progress callbacks must not reorder older transfers ahead of new ones.
     static func newestFirst(_ records: [DownloadRecord]) -> [DownloadRecord] {
@@ -1285,7 +1362,8 @@ struct DownloadPathStorage {
         // a *previous* app container UUID. Files stay under the same download key.
         let folder = root.appendingPathComponent(Self.safeName(key), isDirectory: true)
         if thumbnail {
-            let candidate = folder.appendingPathComponent("thumbnail.jpg")
+            let name = URL(fileURLWithPath: path).lastPathComponent
+            let candidate = folder.appendingPathComponent(name.hasPrefix("first-frame-") ? name : "thumbnail.jpg")
             if FileManager.default.fileExists(atPath: candidate.path) { return candidate.path }
         } else if media {
             let filename = URL(fileURLWithPath: path).lastPathComponent

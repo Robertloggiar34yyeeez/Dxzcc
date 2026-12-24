@@ -916,6 +916,18 @@ actor QuicktickAPIClient {
         }
     }
 
+    func localCoomerMatches(_ query: String, knownPosts: [Post]) -> [TagSuggestion] {
+        rememberObservedArtists(provider: .coomer, posts: Array(knownPosts.prefix(300)))
+        let entries = storedArtistIndex(for: .coomer)
+        if let reference = CoomerDirectory.profileReference(query) {
+            let label = ArchiveCreator.label(in: entries, reference: reference)
+                ?? ArchiveCreator.fallbackLabel(reference: reference)
+            return [TagSuggestion(value: reference, label: label, count: 0)]
+        }
+        return query.isEmpty ? ArchiveCreator.popular(in: entries, provider: nil)
+                             : ArchiveCreator.suggestions(in: entries, query: query)
+    }
+
     func archiveArtistLookup(provider: Provider, query: String, knownPosts: [Post]) async throws -> (values: [TagSuggestion], warning: String?) {
         rememberObservedArtists(provider: provider, posts: Array(knownPosts.prefix(300)))
         let imported = readArtistIndex(provider: provider, observed: false)
@@ -973,6 +985,15 @@ actor QuicktickAPIClient {
 
     func archiveMegaShareLinks(for post: Post) async throws -> [MegaShareLink] {
         try await NativeProviderAPI.archiveMegaShareLinks(session: session, post: post)
+    }
+
+    func resolveHanimeDownload(_ post: Post, variant: Int) async throws -> ResolvedMedia {
+        guard post.providerKey == .hanime else { throw APIError.invalidResponse }
+        if let base = HanimeGeneratedAPI.configuredURL {
+            return try await HanimeGeneratedAPI.resolve(session: session, base: base, post: post)
+        }
+        return try await NativeProviderAPI.hanimeHLSResolve(session: session, post: post,
+            variant: variant, forDownload: true)
     }
 
     func resolveMedia(_ post: Post, hanimeVariant: Int = 0, refreshArchive: Bool = false) async throws -> ResolvedMedia {
@@ -1064,6 +1085,28 @@ actor QuicktickAPIClient {
 enum CoomerDirectory {
     static let url = NativeProviderAPI.origin(.coomer).appendingPathComponent("artists")
 
+    static func profileReference(_ raw: String) -> String? {
+        let input = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let page = URL(string: input), page.scheme == "https", page.host?.lowercased() == url.host,
+              page.port == nil, page.user == nil, page.password == nil else { return nil }
+        let parts = page.path(percentEncoded: true).split(separator: "/", omittingEmptySubsequences: true)
+        guard parts.count == 3, parts[1] == "user",
+              let service = String(parts[0]).removingPercentEncoding?.lowercased(),
+              let id = String(parts[2]).removingPercentEncoding else { return nil }
+        let reference = "creator:\(service):\(id)"
+        return NativeProviderAPI.archiveCreatorRoute(reference) == nil ? nil : reference
+    }
+
+    static func searchPage(_ text: String) -> URL {
+        let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = (ArchiveCreator.explicitName(input) ?? input).trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+        guard query.count >= 2, query.count <= 120, !query.contains("://"),
+              !query.lowercased().hasPrefix("video:"),
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        parts.queryItems = [URLQueryItem(name: "q", value: query)]
+        return parts.url ?? url
+    }
+
     static func allows(_ page: URL) -> Bool {
         page.scheme == "https" && page.host?.lowercased() == url.host &&
         page.user == nil && page.password == nil && page.port == nil &&
@@ -1078,15 +1121,25 @@ enum CoomerDirectory {
         /^\/artists\/?$/.test(u.pathname);
       if (!directory(new URL(location.href))) return '';
       const rows = new Map();
-      let next = null;
+      let next = null, numeric = null, nearest = Infinity;
+      const current = new URL(location.href);
+      const offset = Number(current.searchParams.get('o') || 0);
       for (const a of document.querySelectorAll('a[href]')) {
         let u;
         try { u = new URL(a.href, location.href); } catch { continue; }
         if (u.origin !== location.origin || u.username || u.password || !a.getClientRects().length) continue;
         if (directory(u)) {
+          const target = Number(u.searchParams.get('o'));
+          if (u.searchParams.has('o') && target > offset && target < nearest &&
+              u.searchParams.get('q') === current.searchParams.get('q') &&
+              !a.matches('[aria-disabled="true"], .disabled')) {
+            u.hash = '';
+            numeric = u.href;
+            nearest = target;
+          }
           const label = (a.getAttribute('aria-label') || a.title || a.innerText || '').trim();
           if (u.search && u.search !== location.search && !a.matches('[aria-disabled="true"], .disabled') &&
-              (a.relList.contains('next') || /^next\b/i.test(label) || a.matches('.pagination-button-next'))) {
+              (a.relList.contains('next') || /^next\b/i.test(label) || a.matches('.pagination-button-next, [class*="pagination"] [class*="next"]'))) {
             u.hash = '';
             next = u.href;
           }
@@ -1100,13 +1153,13 @@ enum CoomerDirectory {
         if (!/^[a-z0-9_-]{1,60}$/.test(service) || !id || id.length > 160 || /[:/\\]/.test(id)) continue;
         const named = a.querySelector('[itemprop="name"], .user-card__name, [class*="__name"], [class*="artist-name"], strong');
         const lines = (a.innerText || '').split(/\n/).map(x => x.trim()).filter(x => x && x.toLowerCase() !== service);
-        const name = (named?.innerText?.trim() || lines[0] || a.title || a.querySelector('img[alt]')?.alt || '')
+        const name = (named?.innerText?.trim() || lines[0] || a.title || a.getAttribute('aria-label') || a.querySelector('img[alt]')?.alt || '')
           .replace(/\s+/g, ' ').trim();
         const key = service + ':' + id;
         if (name && name.length <= 240 && !rows.has(key)) rows.set(key, {name, service, id});
         if (rows.size >= 5000) break;
       }
-      return JSON.stringify({rows: Array.from(rows.values()), next});
+      return JSON.stringify({rows: Array.from(rows.values()), next: next || numeric});
     })()
     """#
 }

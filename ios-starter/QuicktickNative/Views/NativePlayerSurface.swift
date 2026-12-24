@@ -5,6 +5,15 @@ import os
 
 /// Exact presentation geometry, including rotated/portrait clips.
 enum VideoCardGeometry {
+    // Home's overlaid dock and navigation bar reduce the usable landscape
+    // height. Fit the player and its hit targets inside the same rectangle.
+    static func homeViewport(_ viewport: CGSize) -> CGSize {
+        let short = viewport.height < 500
+        return CGSize(width: max(1, viewport.width),
+                      height: max(1, short ? min(viewport.height * 0.66, viewport.height - 86)
+                                     : viewport.height - 84))
+    }
+
     static func fit(_ size: CGSize, inside available: CGSize) -> CGSize? {
         guard size.width.isFinite, size.height.isFinite, available.width.isFinite, available.height.isFinite,
               size.width > 0, size.height > 0, available.width > 0, available.height > 0 else { return nil }

@@ -82,7 +82,7 @@ struct PostCardView: View {
         let sizingVideo = displaysVideo ? target : (autoplayVideos ? post.automaticPreviewVideo : nil)
         if let sizingVideo,
            let native = (measuredVideoID == sizingVideo.stableID ? measuredVideoSize : nil) ?? sizingVideo.nativeSize,
-           let fit = VideoCardGeometry.fit(native, inside: available) { return fit }
+           let fit = VideoCardGeometry.fit(native, inside: fullBleed ? VideoCardGeometry.homeViewport(available) : available) { return fit }
         let defaultAspect: CGFloat = kind == "video" || kind == "web" ? 16 / 9 : (kind == "gif" ? 1 : 4 / 3)
         if fullBleed {
             // Reserve bounds from catalog metadata where available. For posts
@@ -279,7 +279,7 @@ struct PostCardView: View {
                 // stable candidate before opening a stream; explicit Play and
                 // Immersive playback remain immediate.
                 if playbackTab == 0 && !manualPlaybackRequested {
-                    do { try await Task.sleep(for: .milliseconds(230)) } catch { return }
+                    do { try await Task.sleep(for: .milliseconds(115)) } catch { return }
                     guard !Task.isCancelled, store.inlinePlaybackID == post.stableID,
                           store.activeTab == playbackTab, store.isForeground,
                           !store.isManualVisualScanRunning else { return }
@@ -300,7 +300,7 @@ struct PostCardView: View {
             // interception layer over the horizontally swipeable gallery.
             MegaGalleryView(post: linkedGalleryPost, offline: offline, manager: store.downloads,
                             inline: true, active: linkedMediaActive, autoplay: autoplayVideos,
-                            inlineViewport: available, inlinePreviewSize: mediaSize)
+                            inlineViewport: VideoCardGeometry.homeViewport(available), inlinePreviewSize: mediaSize)
                 .environmentObject(store)
         } else {
             media
@@ -406,7 +406,7 @@ struct PostCardView: View {
             }
             .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 7)
             .background(AppTheme.navigationSurface)
-        }.frame(width: usesLinkedGallery ? available.width : mediaSize.width).background(AppTheme.surface, in: RoundedRectangle(cornerRadius: cardRadius))
+        }.frame(width: fullBleed && (usesLinkedGallery || displaysVideo) ? available.width : mediaSize.width).background(AppTheme.surface, in: RoundedRectangle(cornerRadius: cardRadius))
             .clipShape(RoundedRectangle(cornerRadius: cardRadius))
             .overlay(RoundedRectangle(cornerRadius: cardRadius).stroke(.white.opacity(0.07), lineWidth: 1))
     }
@@ -457,7 +457,7 @@ struct PostCardView: View {
                                  preview: post.providerKey?.isArchive == true ? "" : (post.previewUrl == post.cardPreviewURL ? post.thumbUrl : post.previewUrl),
                                  fallback: post.providerKey?.isArchive == true ? post.previewImageURLs : [],
                                  pixels: min(1280, Int((fullBleed ? available.width : mediaSize.width) * 2)),
-                                 comic: true, fill: !offline && !fullBleed,
+                                 comic: !offline, fill: !offline && !fullBleed,
                                  onPrimaryDecoded: { decoded in
                     // The decoded image reflects EXIF rotation. For a comic,
                     // use the strip's native dimensions to classify its preview.

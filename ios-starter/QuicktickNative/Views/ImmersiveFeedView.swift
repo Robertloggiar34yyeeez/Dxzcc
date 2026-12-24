@@ -450,71 +450,15 @@ struct ImmersiveFeedView: View {
     }
     private func prewarm() async {
         guard presentationActive, store.isForeground, !store.isManualVisualScanRunning, !Task.isCancelled else { return }
-        // Home can open this viewer with feedMediaOnly == false. That must not
-        // disable its upcoming-clip preload once Immersive is on screen.
         let clips = mediaPosts
         guard let activeID, let index = clips.firstIndex(where: { $0.stableID == activeID }) else { return }
-        // Keep lightweight posters two swipes ahead, but open only the next
-        // video's stream. This avoids a blank page on rapid iPad swipes.
-        let warmIndices = ImmersivePreloadPlan.retainedIndices(current: index, count: clips.count)
-        let forwardIndices = ImmersivePreloadPlan.forwardIndices(current: index, count: clips.count)
-        store.players.capacity = 3
-        store.players.retain(Set(warmIndices.map { clips[$0].stableID }))
-        previews.retain(Set(warmIndices.map { clips[$0].stableID }))
-        let offlineMode = offline
-        let presentingTab = collectionTab ?? (offline ? 3 : (onClose != nil ? 0 : 1))
-        let feedStore = store
-        let resolver = store.resolver
-        let pool = store.players
-        let previewCache = previews
-        await withTaskGroup(of: Void.self) { group in
-            // Fetch the visible poster first; decoding future posters must
-            // not compete at the same priority with the current media startup.
-            group.addTask(priority: .userInitiated) { await previewCache.load(clips[index]) }
-            // A ready poster prevents a blank transition even if the next
-            // CDN stream still needs a moment to produce its first frame.
-            for (distance, next) in forwardIndices.enumerated() {
-                let post = clips[next]
-                group.addTask(priority: distance == 0 ? .userInitiated : .utility) {
-                    await previewCache.load(post)
-                }
-                if distance == 0 && ["video", "gif"].contains(post.type.lowercased()) {
-                    group.addTask(priority: .utility) {
-                        // Let the visible clip acquire its stream and render
-                        // a frame before the next clip competes for bandwidth.
-                        if !offlineMode {
-                            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-                            // Direct clips should get the first network buffer
-                            // before the next stream starts requesting bytes.
-                            let current = clips[index].playbackSource
-                            if current.type.lowercased() == "video",
-                               let currentURL = URL(string: current.mediaUrl),
-                               VideoStartupPolicy.directNativeFile(currentURL) {
-                                for _ in 0..<8 {
-                                    if await pool.isActivelyPlaying(activeID) { break }
-                                    do { try await Task.sleep(for: .milliseconds(125)) } catch { return }
-                                }
-                                guard await pool.isActivelyPlaying(activeID) else { return }
-                            }
-                        }
-                        guard !Task.isCancelled else { return }
-                        let url: URL?
-                        if offlineMode { url = URL(string: post.mediaUrl) }
-                        else { url = try? await resolver.resolve(post.playbackSource).mediaUrlURL }
-                        guard !Task.isCancelled, let url else { return }
-                        let stillPresenting = await MainActor.run {
-                            feedStore.isForeground && !feedStore.isManualVisualScanRunning &&
-                                feedStore.activeTab == presentingTab
-                        }
-                        guard stillPresenting, !Task.isCancelled else { return }
-                        if post.type.lowercased() == "video" {
-                            await pool.prewarm(key: post.stableID, url: url)
-                        } else {
-                            await MediaImagePipeline.shared.prefetchGIF(url: url)
-                        }
-                    }
-                }
-            }
+        let window = ImmersivePreloadPlan.retainedIndices(current: index, count: clips.count)
+        store.players.retain([activeID])
+        previews.retain(Set(window.map { clips[$0].stableID }))
+        await previews.load(clips[index])
+        for next in ImmersivePreloadPlan.forwardIndices(current: index, count: clips.count) {
+            guard !Task.isCancelled, presentationActive, store.isForeground else { return }
+            await previews.load(clips[next])
         }
     }
 

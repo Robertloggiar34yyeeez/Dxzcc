@@ -236,13 +236,18 @@ private final class MegaGalleryModel: ObservableObject {
     private var cancelRequested = false
     private var operation = UUID()
 
-    func load(post: Post, api: QuicktickAPIClient) async {
+    func load(post: Post, api: QuicktickAPIClient, allowListing: Bool = false) async {
         guard !loading, downloadingID == nil else { return }
         let ticket = UUID()
         operation = ticket; loading = true; notice = nil
         defer { if operation == ticket { loading = false } }
         do {
-            let links = try await api.archiveMegaShareLinks(for: post)
+            let links: [MegaShareLink]
+            if allowListing, let known = RecentMegaLinks.shared.take(post.linkedMediaGroupID) {
+                links = known
+            } else {
+                links = try await api.archiveMegaShareLinks(for: post)
+            }
             try Task.checkCancellation()
             guard operation == ticket else { return }
             folders = links
@@ -345,6 +350,11 @@ private final class MegaGalleryModel: ObservableObject {
                 if count < children.size { report.truncated = true }
                 if count > 0 {
                     for index in 0..<count {
+                        if index > 0 && index.isMultiple(of: 64) {
+                            await Task.yield()
+                            try Task.checkCancellation()
+                            guard operation == ticket else { throw CancellationError() }
+                        }
                         if let child = children.node(at: index) { queue.append(child) }
                         else { report.unreadable += 1 }
                     }
@@ -352,6 +362,12 @@ private final class MegaGalleryModel: ObservableObject {
             } else if node.type == .file {
                 if let media = item(node, group: group, rootHandle: root.handle, report: &report) {
                     found.append(media)
+                    // Publish the first clip without waiting on nested folders.
+                    // Its stable ID keeps the player alive when the list grows.
+                    if items.isEmpty, media.kind == "video", queue.hasPending {
+                        items = [media]
+                        await Task.yield()
+                    }
                 }
             }
             if report.visited % 64 == 0 { await Task.yield() }
@@ -433,12 +449,17 @@ private final class MegaGalleryModel: ObservableObject {
                 notice = MegaGalleryFailure.streamingUnavailable.localizedDescription
             }
             guard operation == ticket else { throw CancellationError() }
+            let firstClip = items.first?.id ?? discovered.first(where: { $0.kind == "video" })?.id
             items = discovered.sorted {
+                if $0.id != $1.id {
+                    if $0.id == firstClip { return true }
+                    if $1.id == firstClip { return false }
+                }
                 let order = $0.name.localizedStandardCompare($1.name)
                 return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
             }
         } catch {
-            if operation == ticket { api.httpServerStop(); api.logout(); sdk = nil; publicNode = nil }
+            if operation == ticket { api.httpServerStop(); api.logout(); sdk = nil; publicNode = nil; items = [] }
             throw error
         }
     }
@@ -483,6 +504,7 @@ private final class MegaGalleryModel: ObservableObject {
         cancelRequested = false; cancelToken = token; downloadingID = item.id; transferProgress = 0; notice = nil
         defer {
             cancelToken = nil; downloadingID = nil; cancelRequested = false
+            if closeAfterTransfer { close() }
             try? FileManager.default.removeItem(at: directory)
         }
         do {
@@ -509,10 +531,24 @@ private final class MegaGalleryModel: ObservableObject {
 
     func cancelDownload() { cancelRequested = true; cancelToken?.cancel() }
 
+    private var closeAfterTransfer = false
+    func enteredGallery() { closeAfterTransfer = false }
+
+    func leaveGallery() {
+        if downloadingID == nil { close() }
+        else {
+            // Scrolling away stops streaming, but a requested SDK file
+            // transfer keeps its session until verification finishes.
+            closeAfterTransfer = true
+            sdk?.httpServerStop()
+        }
+    }
+
     func close() {
         operation = UUID(); cancelDownload()
         sdk?.httpServerStop(); sdk?.logout(); sdk = nil; publicNode = nil
         folders = []; items = []; folderCount = 0; loading = false
+        notice = nil; truncated = false
     }
 }
 
@@ -530,11 +566,7 @@ struct MegaGalleryView: View {
     @StateObject private var model = MegaGalleryModel()
     @State private var selected = ""
     @State private var streams: [String: URL] = [:]
-    @State private var warmedAssets: [String: AVURLAsset] = [:]
-    @State private var warmTask: Task<Void, Never>?
-    @State private var downloadTask: Task<Void, Never>?
     @State private var videoSizes: [String: CGSize] = [:]
-    @State private var readyItems = Set<String>()
     @State private var expanded = false
     @State private var expandedPlayer: AVPlayer?
     @State private var expandedWasPlaying = false
@@ -548,6 +580,7 @@ struct MegaGalleryView: View {
 
     private var saved: [DownloadRecord] { manager.linkedMedia(for: post) }
     private var items: [MegaGalleryItem] {
+        if inline && !galleryActive { return [] }
         let remote = offline ? [] : model.items
         let ids = Set(remote.map(\.id))
         return remote + saved.filter { !ids.contains($0.key) }.compactMap(MegaGalleryItem.init(record:))
@@ -581,41 +614,34 @@ struct MegaGalleryView: View {
                     .overlay(alignment: .topTrailing) {
                         Button { expanded = false } label: {
                             Image(systemName: "xmark").font(.title2.weight(.semibold))
-                                .frame(width: 48, height: 48).background(.black.opacity(0.7), in: Circle())
+                                .frame(width: 48, height: 48).shadow(color: .black, radius: 3)
                         }.buttonStyle(.plain).padding(12).accessibilityLabel("Close full screen video")
                     }
             }
         }
         .task(id: galleryActive) {
             if !galleryActive {
-                if model.downloadingID == nil {
-                    clearPreparedMedia()
-                    // Cancel an unfinished discovery immediately. Keep a
-                    // completed session briefly when scrolling away and back.
-                    if model.loading { model.close(); return }
-                    do { try await Task.sleep(for: .seconds(8)) } catch { return }
-                    if !galleryActive, model.downloadingID == nil { model.close() }
-                }
+                clearPreparedMedia()
+                model.leaveGallery()
                 return
             }
+            model.enteredGallery()
             if !inline { store.players.pauseAll() }
             if inline {
-                do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(110)) } catch { return }
             }
-            if !offline && model.items.isEmpty { await model.load(post: post, api: store.api) }
+            if !offline && model.items.isEmpty { await model.load(post: post, api: store.api, allowListing: true) }
             prepareSelected()
         }
         .onChange(of: items.map(\.id), initial: true) { _, ids in
             streams = streams.filter { ids.contains($0.key) }
-            warmedAssets = warmedAssets.filter { ids.contains($0.key) }
             videoSizes = videoSizes.filter { ids.contains($0.key) }
-            readyItems = readyItems.intersection(Set(ids))
             if !ids.contains(selected) {
                 selected = ids.contains(post.stableID) ? post.stableID : (ids.first ?? "")
             }
             prepareSelected()
         }
-        .onChange(of: selected) { _, _ in warmTask?.cancel(); warmTask = nil; prepareSelected() }
+        .onChange(of: selected) { _, _ in prepareSelected() }
         .onChange(of: model.loading) { _, loading in if !loading { prepareSelected() } }
         .onChange(of: model.downloadingID) { _, id in
             if id == nil, !galleryActive { clearPreparedMedia(); model.close() }
@@ -624,14 +650,13 @@ struct MegaGalleryView: View {
         .onDisappear {
             // Presenting fullscreen reuses this player and its SDK session.
             guard !expanded else { return }
-            downloadTask?.cancel()
             clearPreparedMedia()
-            model.close()
+            model.leaveGallery()
         }
     }
 
     private var galleryContent: some View {
-        VStack(spacing: inline ? 4 : 12) {
+        VStack(spacing: inline ? 0 : 12) {
                 if model.folderCount > 1, !offline {
                     Menu {
                         ForEach(0..<model.folderCount, id: \.self) { index in
@@ -643,7 +668,7 @@ struct MegaGalleryView: View {
                     } label: { Label("Share \(model.currentFolder + 1) of \(model.folderCount)", systemImage: "link") }
                     .disabled(model.loading || model.downloadingID != nil)
                 }
-                if items.isEmpty {
+                if items.isEmpty || (inline && !galleryActive) {
                     if inline {
                         ZStack {
                             if !post.previewImageURLs.isEmpty { PosterView(post: post) { _ in } }
@@ -661,100 +686,119 @@ struct MegaGalleryView: View {
                 } else {
                     TabView(selection: $selected) {
                         ForEach(items) { item in
-                            MegaGalleryPage(item: item, previewPost: post, url: localURL(item) ?? streams[item.id],
-                                            warmedAsset: warmedAssets[item.id],
-                                            active: galleryActive && selected == item.id, audio: store.audio,
-                                            autoplay: autoplay, loading: model.loading, inline: inline,
-                                            expanded: expanded && selected == item.id,
-                                            onRetry: { retryStream(item) },
-                                            onSize: { size in
-                                                guard let viewport = inlineViewport,
-                                                      VideoCardGeometry.fit(size, inside: viewport) != nil else { return }
-                                                if videoSizes[item.id] != size { videoSizes[item.id] = size }
-                                            }, onReady: {
-                                                if !readyItems.contains(item.id) {
-                                                    readyItems.insert(item.id); prepareSelected()
-                                                }
-                                            }, onExpand: { player in
-                                                expandedWasPlaying = player.timeControlStatus != .paused
-                                                expandedPlayer = player; expanded = true
-                                            })
-                                .tag(item.id)
+                            galleryPage(item).tag(item.id)
                         }
                     }
                     .tabViewStyle(.page(indexDisplayMode: .never))
                     .frame(width: canvasSize?.width, height: canvasSize?.height)
-                    if let item = selection, let index = items.firstIndex(of: item) {
-                        HStack(spacing: 16) {
-                            Button { selected = items[index - 1].id } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
-                                .disabled(index == 0).accessibilityLabel("Previous media")
-                            VStack(spacing: 3) {
-                                Text("\(index + 1) of \(items.count)").font(.caption).foregroundStyle(.secondary)
-                                if !inline {
-                                    Text(item.name).font(.subheadline.weight(.semibold)).lineLimit(2)
-                                        .multilineTextAlignment(.center)
-                                }
-                            }.frame(maxWidth: .infinity)
-                            Button { selected = items[index + 1].id } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
-                                .disabled(index + 1 >= items.count).accessibilityLabel("Next media")
-                        }
-                        if let url = localURL(item) {
-                            ShareLink(item: url) { Label("Saved offline · Export", systemImage: "checkmark.circle") }
-                                .buttonStyle(.bordered)
-                        } else if model.downloadingID == item.id {
-                            ProgressView(value: model.transferProgress).padding(.horizontal)
-                            Button("Cancel download") { model.cancelDownload() }
-                        } else if !offline {
-                            Button {
-                                downloadTask = Task { await model.download(item, post: post, manager: manager) }
-                            } label: { Label("Download", systemImage: "arrow.down.to.line").frame(maxWidth: .infinity) }
-                                .buttonStyle(.borderedProminent).padding(.horizontal)
-                                .disabled(model.downloadingID != nil || item.handle == nil || model.loading)
+                    .overlay { galleryArrows }
+                    .overlay(alignment: .bottom) {
+                        if inline {
+                            LinearGradient(colors: [.clear, .black.opacity(0.42)],
+                                           startPoint: .top, endPoint: .bottom)
+                                .frame(height: 62).allowsHitTesting(false)
+                            galleryFooter
                         }
                     }
+                    if !inline { galleryFooter }
                 }
                 if model.truncated { Text("Only part of the folder was scanned (up to 250 media files and 5,000 entries).").font(.caption) }
                 if let notice = model.notice {
                     Text(notice).font(.caption).foregroundStyle(.orange).multilineTextAlignment(.center)
                 }
             }
-        .padding(.bottom, inline ? 4 : 12)
+        .padding(.bottom, inline ? 0 : 12)
         .foregroundStyle(.white)
         .background(Color.black)
     }
 
     private func clearPreparedMedia() {
-        warmTask?.cancel(); warmTask = nil
-        streams = [:]; warmedAssets = [:]; readyItems = []
+        streams = [:]
     }
 
     private func retryStream(_ item: MegaGalleryItem) {
         streams.removeValue(forKey: item.id)
-        warmedAssets.removeValue(forKey: item.id)
-        readyItems.remove(item.id)
         prepareSelected()
     }
 
     private func prepareSelected() {
-        guard galleryActive, !offline, !model.loading, let item = selection, let index = items.firstIndex(of: item) else { return }
-        let bounds = max(0, index - 1)...min(items.count - 1, index + 1)
-        let nearby = bounds.map { items[$0] }
-        let ids = Set(nearby.map(\.id))
-        streams = streams.filter { ids.contains($0.key) }
-        warmedAssets = warmedAssets.filter { ids.contains($0.key) }
-        for candidate in nearby where localURL(candidate) == nil && streams[candidate.id] == nil {
-            if let url = model.stream(for: candidate) { streams[candidate.id] = url }
+        guard galleryActive, !offline, let item = selection else { return }
+        guard localURL(item) == nil else { streams = [:]; return }
+        guard streams[item.id] == nil else { return }
+        // Only grant the loopback server the currently selected file.
+        if let url = model.stream(for: item) { streams = [item.id: url] }
+        else { streams = [:] }
+    }
+
+    @ViewBuilder private func galleryPage(_ item: MegaGalleryItem) -> some View {
+        if galleryActive, selected == item.id {
+            MegaGalleryPage(item: item, previewPost: post, url: localURL(item) ?? streams[item.id],
+                            audio: store.audio, autoplay: autoplay, loading: model.loading, inline: inline,
+                            expanded: expanded, onRetry: { retryStream(item) },
+                            onSize: { size in
+                                guard let viewport = inlineViewport,
+                                      VideoCardGeometry.fit(size, inside: viewport) != nil else { return }
+                                if videoSizes[item.id] != size { videoSizes[item.id] = size }
+                            }, onExpand: { player in
+                                expandedWasPlaying = player.timeControlStatus != .paused
+                                expandedPlayer = player
+                                expanded = true
+                            })
+        } else {
+            Color.black
         }
-        // Warm metadata for just one adjacent AV asset, only once current
-        // video/audio playback has begun. Do not compete with its first frame.
-        guard readyItems.contains(item.id) || !["video", "audio"].contains(item.kind) else { return }
-        let adjacent = nearby.first { $0.id != selected && ["video", "audio"].contains($0.kind)
-            && localURL($0) == nil && streams[$0.id] != nil && warmedAssets[$0.id] == nil }
-        guard let adjacent, let url = streams[adjacent.id] else { return }
-        warmTask?.cancel()
-        let asset = AVURLAsset(url: url)
-        warmedAssets[adjacent.id] = asset
-        warmTask = Task { _ = try? await asset.load(.isPlayable) }
+    }
+
+    @ViewBuilder private var galleryArrows: some View {
+        let list = items
+        if list.count > 1, let index = list.firstIndex(where: { $0.id == selected }) {
+            HStack {
+                if index > 0 { galleryArrow(list[index - 1].id, previous: true) }
+                Spacer()
+                if index + 1 < list.count { galleryArrow(list[index + 1].id, previous: false) }
+            }
+            .padding(.horizontal, 4)
+        }
+    }
+
+    private func galleryArrow(_ id: String, previous: Bool) -> some View {
+        Button { selected = id } label: {
+            Image(systemName: previous ? "chevron.left" : "chevron.right")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.84))
+                .shadow(color: .black, radius: 3, y: 1)
+                .frame(width: 48, height: 52).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(previous ? "Previous media" : "Next media")
+    }
+
+    @ViewBuilder private var galleryFooter: some View {
+        if let item = selection, let index = items.firstIndex(of: item) {
+            HStack(spacing: 10) {
+                if items.count > 1 {
+                    Text("\(index + 1) / \(items.count)").monospacedDigit().font(.caption.weight(.semibold))
+                }
+                if !inline { Text(item.name).font(.caption).lineLimit(1) }
+                Spacer()
+                if let url = localURL(item) {
+                    ShareLink(item: url) { Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44) }
+                        .accessibilityLabel("Saved offline · Export")
+                } else if model.downloadingID == item.id {
+                    ProgressView(value: model.transferProgress).frame(maxWidth: 100)
+                    Button("Cancel") { model.cancelDownload() }.frame(height: 44)
+                } else if !offline {
+                    Button {
+                        Task { [model, post, manager] in await model.download(item, post: post, manager: manager) }
+                    } label: {
+                        Image(systemName: "arrow.down.to.line").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Download selected media")
+                    .disabled(model.downloadingID != nil || item.handle == nil || model.loading)
+                }
+            }
+            .padding(.leading, 14).padding(.trailing, inline && item.kind == "video" ? 58 : 6)
+            .foregroundStyle(.white).shadow(color: .black, radius: 3)
+            .buttonStyle(.plain)
+        }
     }
 
 }
@@ -764,8 +808,6 @@ private struct MegaGalleryPage: View {
     let item: MegaGalleryItem
     let previewPost: Post
     let url: URL?
-    let warmedAsset: AVURLAsset?
-    let active: Bool
     @ObservedObject var audio: BackgroundAudioPlayer
     let autoplay: Bool
     let loading: Bool
@@ -773,7 +815,6 @@ private struct MegaGalleryPage: View {
     let expanded: Bool
     let onRetry: () -> Void
     let onSize: (CGSize) -> Void
-    let onReady: () -> Void
     let onExpand: (AVPlayer) -> Void
     @State private var player: AVPlayer?
     @State private var videoReady = false
@@ -782,7 +823,7 @@ private struct MegaGalleryPage: View {
     @State private var localImage: UIImage?
     @State private var failed = false
     @State private var retry = 0
-    private var taskID: String { "\(active):\(url?.absoluteString ?? ""):\(retry)" }
+    private var taskID: String { "\(item.id):\(url?.absoluteString ?? ""):\(retry)" }
 
     private func inlineVideo(_ player: AVPlayer) -> some View {
         NativePlayerSurface(player: player, fill: false, ready: $videoReady)
@@ -797,7 +838,7 @@ private struct MegaGalleryPage: View {
                     Button { onExpand(player) } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
                             .font(.headline).frame(width: 44, height: 44)
-                            .background(.black.opacity(0.7), in: Circle())
+                            .shadow(color: .black, radius: 3)
                     }.buttonStyle(.plain).padding(8).accessibilityLabel("Open linked video full screen")
                 }
             }
@@ -808,7 +849,7 @@ private struct MegaGalleryPage: View {
                 } label: {
                     Image(systemName: wantsPlayback ? "pause.fill" : "play.fill")
                         .font(.headline).frame(width: 44, height: 44)
-                        .background(.black.opacity(0.7), in: Circle())
+                        .shadow(color: .black, radius: 3)
                 }.buttonStyle(.plain).padding(8)
                     .accessibilityLabel(wantsPlayback ? "Pause linked video" : "Play linked video")
             }
@@ -820,7 +861,7 @@ private struct MegaGalleryPage: View {
             if inline, item.kind == "video", !videoReady, !previewPost.previewImageURLs.isEmpty {
                 PosterView(post: previewPost) { _ in }
             }
-            if active, let url {
+            if let url {
                 if item.kind == "video" || item.kind == "audio" {
                     if let player {
                         if inline, item.kind == "video" {
@@ -828,7 +869,7 @@ private struct MegaGalleryPage: View {
                         } else { VideoPlayer(player: player) }
                     } else { Image(systemName: item.kind == "audio" ? "waveform" : "play.rectangle").font(.system(size: 44)) }
                 } else if url.isFileURL, item.kind == "gif" {
-                    AnimatedGIFSurface(url: url, playing: active, naturalAspect: true)
+                    AnimatedGIFSurface(url: url, playing: true, naturalAspect: true)
                 } else if url.isFileURL {
                     if let localImage { Image(uiImage: localImage).resizable().scaledToFit() }
                 } else {
@@ -843,7 +884,7 @@ private struct MegaGalleryPage: View {
                     }.id(retry)
                 }
             } else { Image(systemName: item.kind == "audio" ? "waveform" : "rectangle.stack").font(.system(size: 44)) }
-            if active, !loading, (url == nil || failed) {
+            if !loading, (url == nil || failed) {
                 VStack(spacing: 8) {
                     if failed {
                         Text("Playback could not start or advance. Retry the stream or check whether iOS supports this file's codec.")
@@ -859,36 +900,37 @@ private struct MegaGalleryPage: View {
         .task(id: taskID) {
             player?.pause(); player = nil; localImage = nil; failed = false
             videoReady = false; wantsPlayback = autoplay
-            guard active, let url else { return }
+            guard let url else { return }
             if item.kind == "video" || item.kind == "audio" {
-                let mediaItem: AVPlayerItem
-                if let warmedAsset, warmedAsset.url == url { mediaItem = AVPlayerItem(asset: warmedAsset) }
-                else { mediaItem = AVPlayerItem(url: url) }
+                let mediaItem = AVPlayerItem(url: url)
+                mediaItem.preferredForwardBufferDuration = url.isFileURL ? 0 : 1
                 let p = AVPlayer(playerItem: mediaItem)
                 p.automaticallyWaitsToMinimizeStalling = !url.isFileURL
-                mediaItem.preferredForwardBufferDuration = VideoStartupPolicy.forwardBufferDuration(url)
                 p.isMuted = item.kind == "video" && store.muted
                 p.volume = item.kind == "video" && audio.isPlaying ? 0.25 : 1
                 player = p
-                if autoplay { p.play() }
+                if autoplay { p.playImmediately(atRate: 1) }
                 var prior = -1.0, stalled = 0
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(1)) } catch { break }
                     if p.currentItem?.status == .failed || p.status == .failed { failed = true; p.pause(); break }
                     let position = p.currentTime().seconds
                     let progressing = position.isFinite && prior.isFinite && abs(position - prior) >= 0.05
-                    if progressing { onReady() }
                     // Native fullscreen controls may pause intentionally. In
                     // the inline custom player we can distinguish that from
                     // a request to play which never advances.
                     let expecting = (inline && !fullscreenActive && item.kind == "video")
                         ? wantsPlayback : p.timeControlStatus != .paused
-                    if expecting && !progressing { stalled += 1 }
-                    else { stalled = 0 }
+                    if expecting && !progressing {
+                        stalled += 1
+                        if stalled == 2 && inline && !fullscreenActive && wantsPlayback && item.kind == "video" {
+                            p.play()
+                        }
+                    } else { stalled = 0 }
                     if stalled >= 20 { failed = true; p.pause(); break }
                     prior = position
                 }
-                if !fullscreenActive { p.pause() }
+                if !fullscreenActive { p.pause(); p.replaceCurrentItem(with: nil) }
             } else if url.isFileURL, item.kind != "gif" {
                 if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                    let image = CGImageSourceCreateThumbnailAtIndex(source, 0,
@@ -923,6 +965,6 @@ private struct MegaGalleryPage: View {
         .onChange(of: audio.isPlaying) { _, playing in player?.volume = item.kind == "video" && playing ? 0.25 : 1 }
         .onChange(of: store.muted) { _, muted in player?.isMuted = item.kind == "video" && muted }
         .onChange(of: store.isForeground) { _, foreground in if !foreground { player?.pause() } }
-        .onDisappear { if !fullscreenActive && !expanded { player?.pause(); player = nil } }
+        .onDisappear { if !fullscreenActive && !expanded { player?.pause(); player?.replaceCurrentItem(with: nil); player = nil } }
     }
 }

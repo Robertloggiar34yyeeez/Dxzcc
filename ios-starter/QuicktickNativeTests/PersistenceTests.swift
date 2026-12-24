@@ -22,12 +22,33 @@ final class PersistenceTests: XCTestCase {
         XCTAssertEqual(record.offlinePost?.type, "video")
         XCTAssertNotEqual(record.localMediaPath, url.path)
         XCTAssertNotNil(record.exportURL)
+        for _ in 0..<100 {
+            if manager.records.first?.thumbnailLocalPath != nil { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let frame = try XCTUnwrap(manager.records.first?.thumbnailLocalPath)
+        XCTAssertTrue(URL(fileURLWithPath: frame).lastPathComponent.hasPrefix("first-frame-"))
+        XCTAssertTrue(try Data(contentsOf: URL(fileURLWithPath: frame)).starts(with: [0xff, 0xd8]))
         let restored = DownloadManager(resolver: MediaResolver(api: QuicktickAPIClient()), directory: dir)
         XCTAssertEqual(restored.records.first?.offlinePost?.stableID, record.key)
+        XCTAssertEqual(restored.records.first?.offlinePost?.previewUrl, URL(fileURLWithPath: frame).absoluteString)
         XCTAssertEqual(MegaGalleryItem.kind(for: "GIF"), "gif")
         XCTAssertEqual(MegaGalleryItem.kind(for: "wav"), "audio")
         XCTAssertEqual(MegaGalleryItem.kind(for: "png"), "image")
         XCTAssertNil(MegaGalleryItem.kind(for: "zip"))
+    }
+
+    func testDownloadedImageIgnoresOldPosterAndUsesOriginal() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+        try Data([1]).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var record = DownloadRecord(key: "image1", provider: "local", postID: "1", title: "Image",
+            tags: [], thumbnailRemoteURL: "", thumbnailLocalPath: "/old/thumbnail.jpg", localMediaPath: file.path,
+            kind: .file, state: .complete, progress: 1, createdAt: .now)
+        record.mediaType = "image"
+        let post = try XCTUnwrap(record.offlinePost)
+        XCTAssertEqual(post.previewUrl, post.mediaUrl)
+        XCTAssertEqual(post.thumbUrl, post.mediaUrl)
     }
 
     func testVideoAudioMixPreservesPiPMuteAndRestoresVolume() {

@@ -103,7 +103,9 @@ struct DownloadRecord: Codable, Identifiable, Hashable, Sendable {
             default: return nil
             }
         }
-        let thumbnail = thumbnailLocalPath.map { URL(fileURLWithPath: $0).absoluteString } ?? ""
+        // Never prefer stale provider art over the image we saved.
+        let artwork = thumbnailLocalPath.map { URL(fileURLWithPath: $0).absoluteString } ?? ""
+        let thumbnail = type == "image" || type == "gif" ? media.absoluteString : artwork
         var post = Post(key: key, id: postID, provider: provider, tags: tags, mediaUrl: media.absoluteString,
                         previewUrl: type == "image" ? media.absoluteString : thumbnail, thumbUrl: thumbnail, type: type)
         post.caption = title

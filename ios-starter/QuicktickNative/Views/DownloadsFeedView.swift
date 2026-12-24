@@ -874,6 +874,7 @@ private struct DownloadCachedCardRow: View, Equatable {
                              onDelete: { manager.delete(record) })
                     .frame(maxWidth: .infinity)
                     .overlay { if selecting { selectionOverlay } }
+                    .onAppear { if post.type == "video" { manager.requestFirstFrame(record) } }
                 if !selecting, let attachments = post.attachmentSummaries, !attachments.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Label("Saved audio attachments", systemImage: "paperclip")

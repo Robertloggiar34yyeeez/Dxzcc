@@ -507,10 +507,9 @@ struct HomeFeedView: View {
                         .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 48, height: 48)
-                        .background(AppTheme.gradient, in: Circle())
-                        .overlay(Circle().strokeBorder(.white.opacity(0.27), lineWidth: 1))
-                        .shadow(color: AppTheme.accent.opacity(0.28), radius: 14, y: 5)
-                        .shadow(color: .black.opacity(0.34), radius: 9, y: 4)
+                        .background(.black.opacity(0.16), in: Circle())
+                        .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 1))
+                        .shadow(color: .black.opacity(0.7), radius: 3, y: 1)
                 }
                 .buttonStyle(.plain)
                 .frame(width: 48, height: 48)
@@ -1113,31 +1112,11 @@ struct HomeFeedView: View {
         guard !immersive, store.activeTab == 0, store.isForeground, !store.isStudioPresented, !Task.isCancelled else { return }
         guard let key, store.inlinePlaybackID == key,
               let index = store.posts.firstIndex(where: { $0.stableID == key }) else { return }
-        // Prewarm at most one nearby direct native clip, only once the
-        // visible video is advancing. Don't compete with its first frame.
-        let upcoming = Array(store.posts.dropFirst(index + 1).prefix(2))
-        let candidate: (card: Post, video: Post)? = autoplayVideos ? upcoming.compactMap { post -> (card: Post, video: Post)? in
-            let video = post.automaticPreviewVideo ?? post
-            guard video.type.lowercased() == "video", let url = URL(string: video.playbackSource.mediaUrl),
-                  VideoStartupPolicy.directNativeFile(url) else { return nil }
-            return (post, video)
-        }.first : nil
-        var retained: Set<String> = [key]
-        if let candidate { retained.insert(candidate.card.stableID) }
-        store.players.retain(retained)
-        if let candidate {
-            for _ in 0..<8 {
-                guard !Task.isCancelled, store.inlinePlaybackID == key, store.activeTab == 0 else { return }
-                if store.players.isActivelyPlaying(key) { break }
-                do { try await Task.sleep(for: .milliseconds(125)) } catch { return }
-            }
-            if store.players.isActivelyPlaying(key),
-               let media = try? await store.resolver.resolve(candidate.video.playbackSource),
-               let url = media.mediaUrlURL,
-               !Task.isCancelled, store.inlinePlaybackID == key, store.activeTab == 0 {
-                store.players.prewarm(key: candidate.card.stableID, url: url)
-            }
-        }
+        // Moving to a new card should never open a second video transfer.
+        // Warm only still artwork, and let the selected stream start first.
+        store.players.retain([key])
+        do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
+        let upcoming = store.posts.dropFirst(index + 1).prefix(2)
         for next in upcoming {
             guard !Task.isCancelled else { return }
             for candidate in next.previewImageURLs {

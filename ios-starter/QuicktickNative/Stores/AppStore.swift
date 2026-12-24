@@ -1145,7 +1145,7 @@ final class AppStore: ObservableObject {
         // Immersive's second lane supplies the next distinct clip. Scheduling
         // it as background utility work often loses the grace race while
         // 100 duplicate fixture/source rows parse on the primary lane.
-        let secondaryFlight = Task(priority: (mediaOnly || consecutive) ? .userInitiated : .utility) {
+        let secondaryFlight = Task(priority: .userInitiated) {
             let response = try? await client.posts(provider: provider, query: secondaryQuery,
                                                    page: secondaryPageNumber, sort: secondarySort, immersive: mediaOnly)
             emitter.yield(.second(response))
@@ -1173,7 +1173,11 @@ final class AppStore: ObservableObject {
                 // Shared cursor pages must finish together (within normal
                 // request timeouts). The host rate gate alone can exceed the
                 // fast grace interval, even when both responses are healthy.
-                if !consecutive && available > 0 && deadline == nil {
+                // Eporner can require two rate-gated quality requests per
+                // lane. A sparse fixture or catalog must not cancel the other
+                // query before the host gate lets it reach the server.
+                let needsBoth = consecutive || (provider == .eporner && unique < 3)
+                if !needsBoth && available > 0 && deadline == nil {
                     // Huge archive/booru pages can consist of repeated IDs.
                     // Their raw row count is not a useful measure of whether
                     // the first response contains enough to scroll through.

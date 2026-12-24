@@ -1346,6 +1346,49 @@ final class NativeProviderAPITests: XCTestCase {
         _ = try first.makeSDK()
     }
 
+    func testListingLinkIsScopedToOnePostOneUseAndExpires() throws {
+        let cache = RecentMegaLinks()
+        let link = try XCTUnwrap(MegaShareLink.links(in: "https://mega.nz/folder/AbCd1234#abcdefghijklmnopqrstuv").first)
+        let now = Date()
+        cache.remember([link], group: "a", now: now)
+        XCTAssertNil(cache.take("b", now: now))
+        XCTAssertEqual(cache.take("a", now: now), [link])
+        XCTAssertNil(cache.take("a", now: now))
+        cache.remember([link], group: "a", now: now)
+        XCTAssertNil(cache.take("a", now: now.addingTimeInterval(121)))
+    }
+
+    func testCoomerDirectProfileAndNameSearchAreScopedToDirectory() throws {
+        XCTAssertEqual(CoomerDirectory.profileReference(" https://coomer.st/onlyfans/user/studio_1/?from=artists "),
+                       "creator:onlyfans:studio_1")
+        for invalid in ["https://coomer.st.evil.test/fansly/user/2", "http://coomer.st/fansly/user/2",
+                        "https://coomer.st/fansly/user/2/post/3", "https://coomer.st/fansly/user/2%2F3"] {
+            XCTAssertNil(CoomerDirectory.profileReference(invalid))
+        }
+        let page = CoomerDirectory.searchPage("artist:Studio & Co")
+        XCTAssertTrue(CoomerDirectory.allows(page))
+        XCTAssertEqual(URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems?.first?.value, "Studio & Co")
+        XCTAssertEqual(CoomerDirectory.searchPage("https://other.example/secret"), CoomerDirectory.url)
+    }
+
+    func testDownloadSelectsAdvertisedHanimeFileAndKeepsPlaybackOrder() throws {
+        let hls = try XCTUnwrap(URL(string: "https://hanime.tv/hls/fixture"))
+        let mp4 = try XCTUnwrap(URL(string: "https://cdn.hanime.tv/videos/episode.mp4"))
+        let other = try XCTUnwrap(URL(string: "https://example.invalid/episode.mp4"))
+        let sources = [other, hls, hls, mp4]
+        XCTAssertEqual(try NativeProviderAPI.hanimeSource(sources, variant: 0, forDownload: true), mp4)
+        XCTAssertEqual(try NativeProviderAPI.hanimeSource(sources, variant: 1, forDownload: true), hls)
+        XCTAssertEqual(try NativeProviderAPI.hanimeSource(sources, variant: 0, forDownload: false), hls)
+        XCTAssertThrowsError(try NativeProviderAPI.hanimeSource([other], variant: 0, forDownload: true))
+    }
+
+    func testHomeLandscapePlayerFitsBetweenNavigationAndDock() throws {
+        let space = VideoCardGeometry.homeViewport(CGSize(width: 680, height: 338))
+        let size = try XCTUnwrap(VideoCardGeometry.fit(CGSize(width: 320, height: 180), inside: space))
+        XCTAssertLessThanOrEqual(size.height, 260)
+        XCTAssertEqual(size.width / size.height, 16.0 / 9, accuracy: 0.001)
+    }
+
     func testMegaFetchSuccessWithInvalidKeyIsNotAnEmptyFolder() {
         XCTAssertNoThrow(try MegaGalleryFailure.validateFolderFetch(invalidKey: false))
         XCTAssertThrowsError(try MegaGalleryFailure.validateFolderFetch(invalidKey: true)) { error in

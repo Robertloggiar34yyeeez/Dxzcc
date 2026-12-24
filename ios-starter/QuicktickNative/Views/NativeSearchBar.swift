@@ -81,7 +81,8 @@ struct NativeSearchBar: View {
         VStack(alignment: .leading, spacing: 16) {
             inputRow
             if store.selectedProvider == .coomer, form.archiveCreatorReference == nil {
-                Button("Collect Coomer artists", systemImage: "person.2.badge.plus") {
+                Button(CoomerDirectory.searchPage(form.text) == CoomerDirectory.url
+                       ? "Collect Coomer artists" : "Find this artist on Coomer", systemImage: "person.2.badge.plus") {
                     focused = false
                     showCoomerDirectory = true
                 }
@@ -124,7 +125,7 @@ struct NativeSearchBar: View {
             submitButton
         }.padding(20)
             .sheet(isPresented: $showCoomerDirectory, onDismiss: { suggestionRetry += 1 }) {
-                CoomerDirectorySheet(api: store.api)
+                CoomerDirectorySheet(api: store.api, start: CoomerDirectory.searchPage(form.text))
             }
             .sheet(isPresented: $showArchiveArtistSetup, onDismiss: { suggestionRetry += 1 }) {
                 ArchiveArtistSetupView(provider: store.selectedProvider).environmentObject(store)
@@ -289,12 +290,22 @@ struct NativeSearchBar: View {
         }
         guard (isArchive && query.isEmpty) || query.count >= 2 else { return }
         do {
-            if !query.isEmpty { try await Task.sleep(for: .milliseconds(180)) }
+            if !query.isEmpty { try await Task.sleep(for: .milliseconds(provider == .coomer ? 85 : 180)) }
             guard !Task.isCancelled, key == suggestionKey else { return }
             suggestionsLoading = true
             if provider.isArchive {
-                let lookup = try await store.api.archiveArtistLookup(provider: provider, query: query,
-                    knownPosts: Array(store.posts.prefix(200)) + Array(store.favorites.values.prefix(100)))
+                let known = Array(store.posts.prefix(200)) + Array(store.favorites.values.prefix(100))
+                if provider == .coomer {
+                    let local = await store.api.localCoomerMatches(query, knownPosts: known)
+                    guard !Task.isCancelled, key == suggestionKey else { return }
+                    if !local.isEmpty {
+                        suggestions = local
+                        suggestionsLoading = false
+                        suggestionsFinished = true
+                        if CoomerDirectory.profileReference(query) != nil { return }
+                    }
+                }
+                let lookup = try await store.api.archiveArtistLookup(provider: provider, query: query, knownPosts: known)
                 guard !Task.isCancelled, key == suggestionKey else { return }
                 suggestions = lookup.values
                 suggestionError = lookup.warning
@@ -598,6 +609,11 @@ struct NativeSearchBar: View {
     private func submit() {
         let isTagProvider = store.selectedProvider == .rule34
         if isTagProvider { addTypedTags() }
+        if store.selectedProvider == .coomer, let reference = CoomerDirectory.profileReference(form.text) {
+            form.archiveCreatorReference = reference
+            form.archiveCreatorLabel = suggestions.first(where: { $0.value == reference })?.label
+            form.text = ""
+        }
         focused = false
         form.provider = store.selectedProvider
         let query: String
@@ -871,6 +887,7 @@ private struct ArchiveArtistSetupView: View {
 
 private struct CoomerDirectorySheet: View {
     let api: QuicktickAPIClient
+    var start = CoomerDirectory.url
     @Environment(\.dismiss) private var dismiss
     @State private var count = 0
     @State private var status = "Opening the artist directory…"
@@ -884,7 +901,7 @@ private struct CoomerDirectorySheet: View {
                     Text(status).font(.caption).foregroundStyle(.secondary)
                     Toggle("Follow Next links automatically", isOn: $advance).font(.subheadline)
                 }.padding(.horizontal)
-                CoomerDirectoryBrowser(api: api, count: $count, status: $status, advance: $advance)
+                CoomerDirectoryBrowser(api: api, start: start, count: $count, status: $status, advance: $advance)
             }
             .navigationTitle("Collect Coomer artists")
             .navigationBarTitleDisplayMode(.inline)
@@ -896,6 +913,7 @@ private struct CoomerDirectorySheet: View {
 
 private struct CoomerDirectoryBrowser: UIViewRepresentable {
     let api: QuicktickAPIClient
+    let start: URL
     @Binding var count: Int
     @Binding var status: String
     @Binding var advance: Bool
@@ -907,7 +925,7 @@ private struct CoomerDirectoryBrowser: UIViewRepresentable {
         configuration.websiteDataStore = .nonPersistent()
         let web = WKWebView(frame: .zero, configuration: configuration)
         web.navigationDelegate = context.coordinator
-        web.load(URLRequest(url: CoomerDirectory.url))
+        web.load(URLRequest(url: start))
         return web
     }
 
@@ -928,7 +946,7 @@ private struct CoomerDirectoryBrowser: UIViewRepresentable {
         init(_ owner: CoomerDirectoryBrowser) { self.owner = owner }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-            guard action.targetFrame?.isMainFrame == true,
+            guard action.targetFrame?.isMainFrame == true, action.request.httpMethod == "GET",
                   let url = action.request.url, CoomerDirectory.allows(url) else { return .cancel }
             return .allow
         }
@@ -999,6 +1017,7 @@ private struct CoomerDirectoryBrowser: UIViewRepresentable {
                     last = json
                     stable = 0
                 }
+                if stable > 0 && !owner.advance { continue }
                 guard let data = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
                       let rows = data["rows"] as? [[String: String]] else { return }
                 guard !rows.isEmpty else {
