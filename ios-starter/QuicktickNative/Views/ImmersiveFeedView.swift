@@ -65,7 +65,7 @@ struct ImmersiveFeedView: View {
                 ?? (offline ? store.activeTab == 3 : (onClose != nil ? store.activeTab == 0 : store.activeTab == 1)))
     }
     private var playbackOwner: String { offline ? "offline-immersive" : (collectionTab == 2 ? "favorites-immersive" : (onClose != nil ? "home-immersive" : "immersive")) }
-    private var interactiveCloseAllowed: Bool { true }
+    private var interactiveCloseAllowed: Bool { playbackOwner != "immersive" }
     private var smoothNichePaging: Bool {
         offline || (onClose != nil && collectionTab == nil &&
             store.selectedProvider == .redgifs && store.queryText.hasPrefix("niche:"))
@@ -775,6 +775,7 @@ private struct ImmersiveItemView: View {
                     interacted = true
                     if post.type.lowercased() == "video",
                        normalizedX <= 0.44 || normalizedX >= 0.56 {
+                        guard playbackOwner != "immersive" else { return }
                         seekImmersive(forward: normalizedX >= 0.56)
                     } else {
                         if store.favorites[post.stableID] == nil { store.toggleFavorite(post) }

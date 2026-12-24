@@ -925,13 +925,13 @@ private struct MegaGalleryPage: View {
                 }
                 guard !Task.isCancelled else { return }
                 let mediaItem = AVPlayerItem(url: url)
-                mediaItem.preferredForwardBufferDuration = url.isFileURL ? 0 : 1
+                mediaItem.preferredForwardBufferDuration = url.isFileURL ? 0 : 8
                 let p = AVPlayer(playerItem: mediaItem)
                 p.automaticallyWaitsToMinimizeStalling = !url.isFileURL
                 p.isMuted = item.kind == "video" && store.muted
                 p.volume = item.kind == "video" && audio.isPlaying ? 0.25 : 1
                 player = p
-                if autoplay && wantsPlayback { p.playImmediately(atRate: 1) }
+                if autoplay && wantsPlayback { p.play() }
                 var prior = -1.0, stalled = 0
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(1)) } catch { break }

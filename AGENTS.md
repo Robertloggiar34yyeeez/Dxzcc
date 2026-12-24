@@ -1,5 +1,7 @@
 # AGENTS.md — QuickTick / STEAMNX2
 
+**Build 77 pending verification** — ImmersiveFeedView scopes close and edge seeking to secondary viewers. MegaGalleryView allows AVPlayer to buffer remote streams (8s preferred). NativeProviderAPI checks wrapped creator posts and accepts results/user_id variants. Version updated in project.yml and project.pbxproj. Verify creator pagination and isolation, playback stalls and gestures on device. Build 76 evidence below remains historical.
+
 **Living engineering handoff.** Read this file before touching the repository. The actual remote source, checked-out commit, and GitHub Actions records override any stale status below. This file must change alongside every feature/fix and whenever new build or regression evidence is discovered.
 
 ## 1. Product and priorities
