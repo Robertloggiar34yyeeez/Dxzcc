@@ -1831,24 +1831,58 @@ struct TasteWrappedView: View {
         return signature?.sample ?? reel.first
     }
 
+    @State private var displayedCount = 0
+
+    private var backdrop: some View {
+        ZStack {
+            Color(white: 0.031)
+            if revealed, let post = hero {
+                artwork(post).scaleEffect(1.2).blur(radius: 48, opaque: true).saturation(1.7)
+                artwork(post)
+                    .mask(LinearGradient(stops: [
+                        .init(color: .white, location: 0.56),
+                        .init(color: .clear, location: 0.98)
+                    ], startPoint: .top, endPoint: .bottom))
+                    .modifier(WrappedDrift(still: reduceMotion))
+            } else {
+                RadialGradient(colors: [Color(red: 0.66, green: 0.33, blue: 0.97), .clear],
+                               center: .topTrailing, startRadius: 5, endRadius: 540)
+                RadialGradient(colors: [Color(red: 1, green: 0.54, blue: 0.27),
+                                        Color(red: 1, green: 0.216, blue: 0.373), .clear],
+                               center: UnitPoint(x: -0.1, y: 0.6), startRadius: 0, endRadius: 350)
+            }
+            LinearGradient(stops: [
+                .init(color: .black.opacity(0.75), location: 0),
+                .init(color: .clear, location: 0.29),
+                .init(color: .black.opacity(0.24), location: 0.48),
+                .init(color: .black.opacity(0.96), location: 1)
+            ], startPoint: .top, endPoint: .bottom)
+            Canvas { context, size in
+                var dots = Path()
+                for i in 0..<8000 {
+                    let x = CGFloat((i * 7919) % 8191) / 8191
+                    let y = CGFloat((i * i * 31 + i) % 8209) / 8209
+                    dots.addRect(CGRect(x: x * size.width, y: y * size.height, width: 1, height: 1))
+                }
+                context.fill(dots, with: .color(.white.opacity(0.095)))
+            }.drawingGroup()
+        }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+    }
+
     var body: some View {
         ZStack {
-            LinearGradient(colors: [Color.indigo, Color.purple.opacity(0.45), .black],
-                           startPoint: .topTrailing, endPoint: .bottomLeading).ignoresSafeArea()
-            if revealed, let post = hero {
-                artwork(post).id(post.stableID).transition(.opacity)
-                    .ignoresSafeArea().allowsHitTesting(false)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: page)
-                LinearGradient(colors: [.black.opacity(0.72), .clear, .black.opacity(0.94)],
-                               startPoint: .top, endPoint: .bottom).ignoresSafeArea().allowsHitTesting(false)
+            ZStack {
+                backdrop.id(revealed ? page : -1).transition(.opacity)
             }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.55), value: page)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.55), value: revealed)
             VStack(spacing: 8) {
                 HStack {
                     Text("QUICKTICK  /  WRAPPED").font(.caption.bold()).tracking(2)
                     Spacer()
                     Button(action: onClose) {
                         Image(systemName: "xmark").frame(width: 44, height: 44)
-                            .background(.black.opacity(0.4), in: Circle())
+                            .background(.ultraThinMaterial, in: Circle())
                     }.accessibilityLabel("Close Wrapped")
                 }
                 if revealed {
@@ -1868,8 +1902,9 @@ struct TasteWrappedView: View {
                             Text(period.uppercased()).font(.caption.bold()).tracking(3)
                             Text(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                  ? "Your highlights" : "\(name), here’s your recap")
-                                .font(.largeTitle.bold())
-                            Text("\(likedCount)").font(.system(size: 92, weight: .black, design: .rounded))
+                                .font(.system(size: 50, weight: .black)).tracking(-2).minimumScaleFactor(0.6)
+                            Text("\(displayedCount)").font(.system(size: 132, weight: .black))
+                                .tracking(-6).contentTransition(.numericText(value: Double(displayedCount)))
                                 .lineLimit(1).minimumScaleFactor(0.45)
                             Text(likedCount == 1 ? "post you liked" : "posts you liked").font(.title2)
                             Text(likes.isEmpty ? "Like a post to start your story." :
@@ -1880,7 +1915,7 @@ struct TasteWrappedView: View {
                 }
                 HStack {
                     if revealed {
-                        Button("All likes") { gallery = true }.frame(minHeight: 48)
+                        Button("All likes") { gallery = true }.font(.subheadline.bold()).padding(.horizontal, 18).frame(minHeight: 48).background(.ultraThinMaterial, in: Capsule())
                         Spacer()
                     }
                     Button(revealed ? (page == last ? "Finish" : "Next") : (likes.isEmpty ? "Close" : "Reveal my recap")) {
@@ -1916,6 +1951,7 @@ struct TasteWrappedView: View {
             showingWeeklyLikes = !recent.isEmpty
             likes = showingWeeklyLikes ? recent : store.newestFavorites
             likedCount = likes.count
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.85)) { displayedCount = likedCount }
             sections = TasteWrappedSummary.make(from: likes)
         }
         .accessibilityIdentifier("taste-wrapped")
@@ -1926,7 +1962,7 @@ struct TasteWrappedView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Label("\(period) · \(index + 1) of \(reel.count) highlights", systemImage: "heart.fill")
                     .font(.subheadline.bold())
-                Text(post.creator ?? post.provider).font(.largeTitle.bold())
+                Text(post.creator ?? post.provider).font(.system(size: 50, weight: .black)).tracking(-2).minimumScaleFactor(0.6)
                 if let caption = post.caption { Text(caption).font(.headline).lineLimit(4) }
                 Text(post.providerKey?.displayName ?? post.provider).font(.caption.bold()).tracking(1)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 20)
@@ -1937,8 +1973,14 @@ struct TasteWrappedView: View {
     private func wrappedPage(_ section: TasteWrappedCategory) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Label(section.heading, systemImage: section.symbol).font(.headline)
-                ForEach(section.moments) { moment in
+                Text(section.heading.uppercased()).font(.caption.bold()).tracking(2)
+                if let first = section.moments.first {
+                    Text(first.label).font(.system(size: 46, weight: .black)).tracking(-1.8)
+                        .lineLimit(2).minimumScaleFactor(0.6)
+                    Label(first.appearances == 1 ? "1 like" : "\(first.appearances) likes", systemImage: "heart.fill")
+                        .font(.headline)
+                }
+                ForEach(Array(section.moments.dropFirst())) { moment in
                     HStack(spacing: 12) {
                         CachedMediaImage(url: moment.sample.cardPreviewURL, alternatives: moment.sample.previewImageURLs,
                                          pixels: 180, fill: true, placeholderTitle: moment.label)
@@ -1948,7 +1990,7 @@ struct TasteWrappedView: View {
                         Label("\(moment.appearances)", systemImage: "heart.fill").font(.caption.bold())
                     }
                 }
-            }.padding(16).background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 22))
+            }.padding(16).shadow(color: .black, radius: 5)
                 .padding(.vertical, 12)
         }.defaultScrollAnchor(.bottom)
     }
@@ -1958,20 +2000,32 @@ struct TasteWrappedView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("YOUR TYPE").font(.caption.bold()).tracking(3)
                 if let pick = signature {
-                    Text(pick.label).font(.largeTitle.bold())
+                    Text(pick.label).font(.system(size: 50, weight: .black)).tracking(-2).minimumScaleFactor(0.6)
                     Text("\(pick.appearances) of your \(min(1000, likedCount)) most recent likes feature \(pick.label).")
                     if let theme = sections.first(where: { $0.id == "theme" })?.moments.first,
                        theme.id != pick.id, theme.appearances > 1 {
                         Text("You also came back to \(theme.label) across \(theme.appearances) posts.")
                     }
                 } else {
-                    Text("Still taking shape").font(.largeTitle.bold())
+                    Text("Still taking shape").font(.system(size: 50, weight: .black)).tracking(-2).minimumScaleFactor(0.6)
                     Text("No creator, artist, character, world or style showed up twice in the available details.")
                 }
                 Text("Based on credits and tags from up to 1,000 likes · \(period)").font(.caption)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
-                .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 22)).padding(.vertical, 12)
+                .shadow(color: .black, radius: 5).padding(.vertical, 12)
         }.defaultScrollAnchor(.bottom)
+    }
+}
+
+private struct WrappedDrift: ViewModifier {
+    let still: Bool
+    @State private var zoom = false
+    func body(content: Content) -> some View {
+        content.scaleEffect(zoom && !still ? 1.065 : 1)
+            .onAppear {
+                guard !still else { return }
+                withAnimation(.easeInOut(duration: 8)) { zoom = true }
+            }
     }
 }
 
