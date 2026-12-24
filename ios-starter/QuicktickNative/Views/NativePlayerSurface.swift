@@ -3,6 +3,16 @@ import AVFoundation
 import UIKit
 import os
 
+/// Exact presentation geometry, including rotated/portrait clips.
+enum VideoCardGeometry {
+    static func fit(_ size: CGSize, inside available: CGSize) -> CGSize? {
+        guard size.width.isFinite, size.height.isFinite, available.width.isFinite, available.height.isFinite,
+              size.width > 0, size.height > 0, available.width > 0, available.height > 0 else { return nil }
+        let scale = min(available.width / size.width, available.height / size.height)
+        return CGSize(width: size.width * scale, height: size.height * scale)
+    }
+}
+
 struct NativePlayerSurface: UIViewRepresentable {
     let player: AVPlayer
     let fill: Bool

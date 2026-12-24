@@ -32,6 +32,9 @@ struct PostCardView: View {
     @State private var player: AVPlayer?
     @State private var gifURL: URL?
     @State private var measuredHomeSize: CGSize?
+    @State private var measuredVideoSize: CGSize?
+    @State private var measuredVideoID: String?
+    @State private var playerMediaID: String?
     @State private var ready = false
     private var shouldSkipIntro: Bool {
         !offline && VideoIntroPolicy.enabled(provider: post.provider, pornhub: skipVideoIntros,
@@ -50,8 +53,19 @@ struct PostCardView: View {
     @State private var likeHeartSequence = 0
     // The card retains its identity for visibility, watch history and the
     // player pool, while the exact selected sibling supplies the media URL.
-    private var playbackPost: Post { inlineAttachment ?? post }
-    private var displaysVideo: Bool { inlineAttachment != nil || post.type.lowercased() == "video" || isWebsitePost }
+    private var automaticAttachment: Post? {
+        guard autoplayVideos, store.inlinePlaybackID == post.stableID,
+              let video = post.automaticPreviewVideo else { return nil }
+        return selectedAttachment(video)
+    }
+    private var playbackPost: Post { inlineAttachment ?? automaticAttachment ?? post }
+    private var displaysVideo: Bool { playbackPost.type.lowercased() == "video" || isWebsitePost }
+    // A directly attached video should not be replaced with a linked-folder
+    // placeholder. The folder action still opens independently linked media.
+    private var usesLinkedGallery: Bool {
+        fullBleed && post.hasMegaFolder == true &&
+        post.type.lowercased() != "video" && post.primaryVideoAttachment == nil
+    }
     private var playbackOwner: String { offline ? "downloads" : (playbackTab == 2 ? "favorites" : "home") }
     private var requestedInlinePlayback: Bool {
         store.inlinePlaybackID == post.stableID && store.pausedPlaybackID != post.stableID &&
@@ -61,7 +75,14 @@ struct PostCardView: View {
     private var isWebsitePost: Bool { post.providerKey == .hhaven && post.type.lowercased() == "web" }
     private var cardRadius: CGFloat { fullBleed && !AppTheme.isDeSlopified ? 0 : AppTheme.cardRadius }
     private var mediaSize: CGSize {
+        let target = playbackPost
         let kind = post.type.lowercased()
+        // A poster is not video geometry. Prefer the selected AVPlayerItem's
+        // display dimensions (including rotation) over cover dimensions.
+        let sizingVideo = displaysVideo ? target : (autoplayVideos ? post.automaticPreviewVideo : nil)
+        if let sizingVideo,
+           let native = (measuredVideoID == sizingVideo.stableID ? measuredVideoSize : nil) ?? sizingVideo.nativeSize,
+           let fit = VideoCardGeometry.fit(native, inside: available) { return fit }
         let defaultAspect: CGFloat = kind == "video" || kind == "web" ? 16 / 9 : (kind == "gif" ? 1 : 4 / 3)
         if fullBleed {
             // Reserve bounds from catalog metadata where available. For posts
@@ -82,8 +103,15 @@ struct PostCardView: View {
               size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
         measuredHomeSize = size
     }
+    private func noteVideoPresentation(_ size: CGSize) {
+        guard displaysVideo, playerMediaID == playbackPost.stableID,
+              VideoCardGeometry.fit(size, inside: available) != nil else { return }
+        if measuredVideoID != playbackPost.stableID || measuredVideoSize != size {
+            measuredVideoID = playbackPost.stableID; measuredVideoSize = size
+        }
+    }
     private var playbackTaskID: String {
-        "\(store.inlinePlaybackID ?? ""): \(store.pausedPlaybackID ?? ""): \(store.isForeground): \(store.isStudioPresented): \(store.activeTab): \(offline ? "offline" : store.feedRevision.uuidString):\(store.isManualVisualScanRunning):\(autoplayVideos):\(skipVideoIntros):\(skipHavenIntros):\(skipHanimeIntros):\(mediaStreamRetry):\(manualPlaybackRequested):\(showLinkedGallery):\(inlineAttachment?.stableID ?? "")"
+        "\(store.inlinePlaybackID ?? ""): \(store.pausedPlaybackID ?? ""): \(store.isForeground): \(store.isStudioPresented): \(store.activeTab): \(offline ? "offline" : store.feedRevision.uuidString):\(store.isManualVisualScanRunning):\(autoplayVideos):\(skipVideoIntros):\(skipHavenIntros):\(skipHanimeIntros):\(mediaStreamRetry):\(manualPlaybackRequested):\(showLinkedGallery):\(playbackPost.stableID)"
     }
 
     var body: some View {
@@ -169,7 +197,7 @@ struct PostCardView: View {
             // An inactive card has no player and must not receive synthetic
             // Just() emissions whenever its parent recomputes during scroll.
             .onReceive((player?.publisher(for: \.timeControlStatus).eraseToAnyPublisher()) ?? Empty<AVPlayer.TimeControlStatus, Never>(completeImmediately: false).eraseToAnyPublisher()) { playing = $0 == .playing }
-            .onReceive(presentationSizes) { size in noteHomeMediaSize(size) }
+            .onReceive(presentationSizes) { size in noteVideoPresentation(size) }
             .onReceive((player?.currentItem?.publisher(for: \.status).eraseToAnyPublisher()) ?? Empty<AVPlayerItem.Status, Never>(completeImmediately: false).eraseToAnyPublisher()) { status in
                 if status == .failed {
                     playing = false
@@ -237,8 +265,8 @@ struct PostCardView: View {
                 // Images, comics and audio cards have no inline
                 // video player to reconcile on each global playback change.
                 guard !Task.isCancelled else { return }
-                guard !showLinkedGallery, !(fullBleed && post.hasMegaFolder == true) else { stopPlayback(); return }
-                guard post.isImmersiveMedia || inlineAttachment != nil else { stopPlayback(); return }
+                guard !showLinkedGallery, !usesLinkedGallery else { stopPlayback(); return }
+                guard post.isImmersiveMedia || displaysVideo else { stopPlayback(); return }
                 guard store.inlinePlaybackID == post.stableID, store.activeTab == playbackTab, store.isForeground, !store.isStudioPresented, !store.isManualVisualScanRunning else { stopPlayback(); return }
                 guard autoplayVideos || manualPlaybackRequested else { stopPlayback(); return }
                 // Erome Home shows unresolved album summaries. Autoplaying
@@ -266,12 +294,13 @@ struct PostCardView: View {
     }
 
     @ViewBuilder private var cardMedia: some View {
-        if fullBleed && post.hasMegaFolder == true {
+        if usesLinkedGallery {
             // The Home visibility selector activates one linked-media card.
             // Keep the original cover on inactive cards and never put a tap
             // interception layer over the horizontally swipeable gallery.
             MegaGalleryView(post: linkedGalleryPost, offline: offline, manager: store.downloads,
-                            inline: true, active: linkedMediaActive, autoplay: autoplayVideos)
+                            inline: true, active: linkedMediaActive, autoplay: autoplayVideos,
+                            inlineViewport: available, inlinePreviewSize: mediaSize)
                 .environmentObject(store)
         } else {
             media
@@ -280,7 +309,8 @@ struct PostCardView: View {
 
     private var cardContent: some View {
         VStack(spacing: 0) {
-            cardMedia.frame(width: mediaSize.width, height: mediaSize.height).clipped().contentShape(Rectangle())
+            cardMedia.frame(width: usesLinkedGallery ? available.width : mediaSize.width,
+                            height: usesLinkedGallery ? nil : mediaSize.height).clipped().contentShape(Rectangle())
                 .background {
                     if playbackTab == 0 || playbackTab == 2 {
                         GeometryReader { geometry in
@@ -376,7 +406,7 @@ struct PostCardView: View {
             }
             .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 7)
             .background(AppTheme.navigationSurface)
-        }.frame(width: mediaSize.width).background(AppTheme.surface, in: RoundedRectangle(cornerRadius: cardRadius))
+        }.frame(width: usesLinkedGallery ? available.width : mediaSize.width).background(AppTheme.surface, in: RoundedRectangle(cornerRadius: cardRadius))
             .clipShape(RoundedRectangle(cornerRadius: cardRadius))
             .overlay(RoundedRectangle(cornerRadius: cardRadius).stroke(.white.opacity(0.07), lineWidth: 1))
     }
@@ -515,7 +545,7 @@ struct PostCardView: View {
         }
         .overlay(alignment: .center) {
             VStack(spacing: 10) {
-                if inlineAttachment == nil, ["image", "gif"].contains(post.type.lowercased()),
+                if !displaysVideo, ["image", "gif"].contains(post.type.lowercased()),
                    let video = post.primaryVideoAttachment {
                     Button { startPreviewVideo(video) } label: {
                         Label("Play video", systemImage: "play.fill")
@@ -535,7 +565,7 @@ struct PostCardView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if post.hasMegaFolder == true {
+            if usesLinkedGallery {
                 Button(action: openLinkedGallery) {
                     Label("Play linked media", systemImage: "play.rectangle")
                         .font(.caption.weight(.semibold)).padding(12)
@@ -546,7 +576,7 @@ struct PostCardView: View {
                 AudioPostPlayButton(audio: store.audio, post: post,
                                     manager: offline ? nil : store.downloads, labeled: !post.previewImageURLs.isEmpty)
                     .padding(10)
-            } else if post.isImmersiveMedia || inlineAttachment != nil {
+            } else if post.isImmersiveMedia || displaysVideo {
                 Button {
                     if playbackError != nil {
                         store.players.release(post.stableID)
@@ -594,11 +624,16 @@ struct PostCardView: View {
         showLinkedGallery = true
     }
 
+    private func selectedAttachment(_ video: Post) -> Post {
+        guard video.mediaUrl.isEmpty, !offline, let loaded = store.postForID(video.stableID),
+              loaded.type.lowercased() == "video" else { return video }
+        return loaded
+    }
+
     private func startPreviewVideo(_ video: Post) {
         // Never open fullscreen as a side effect of resolving a preview.
         // Preserve the selected attachment rather than substituting another.
-        let selected = video.mediaUrl.isEmpty && !offline
-            ? (store.postForID(video.stableID) ?? video) : video
+        let selected = selectedAttachment(video)
         guard !selected.isAudio, selected.type.lowercased() == "video" else { return }
         store.players.release(post.stableID)
         player = nil; gifURL = nil; ready = false; playbackError = nil
@@ -615,9 +650,9 @@ struct PostCardView: View {
     }
 
     private func openMediaFullscreen() {
-        if post.hasMegaFolder == true { openLinkedGallery(); return }
+        if usesLinkedGallery { openLinkedGallery(); return }
         if post.providerKey == .nhentai { readingManga = true; return }
-        if inlineAttachment == nil, ["image", "gif"].contains(post.type.lowercased()),
+        if !displaysVideo, ["image", "gif"].contains(post.type.lowercased()),
            let video = post.primaryVideoAttachment {
             startPreviewVideo(video)
             return
@@ -646,8 +681,9 @@ struct PostCardView: View {
                 guard let local = URL(string: target.mediaUrl), local.isFileURL,
                       FileManager.default.fileExists(atPath: local.path) else { throw APIError.server("Downloaded file is missing.") }
                 resolved = ResolvedMedia(mediaUrl: target.mediaUrl, type: target.type)
-            } else if target.stableID == post.stableID, mediaStreamRetry == 0,
-                      let prepared = store.players.preparedURL(for: post.stableID) {
+            } else if mediaStreamRetry == 0, let prepared = store.players.preparedURL(for: post.stableID),
+                      (target.stableID == post.stableID && post.primaryVideoAttachment == nil) ||
+                          prepared.absoluteString == target.playbackSource.mediaUrl {
                 resolved = ResolvedMedia(mediaUrl: prepared.absoluteString, type: target.type)
             } else { resolved = try await store.resolver.resolve(mediaStreamRetry == 0 ? target.playbackSource : target,
                 refresh: mediaStreamRetry > 0,
@@ -680,7 +716,9 @@ struct PostCardView: View {
                     introReady = true
                 }
             }
+            playerMediaID = target.stableID
             player = p; preparing = false
+            if let size = p.currentItem?.presentationSize { noteVideoPresentation(size) }
             if store.pausedPlaybackID != post.stableID, store.activeTab == 0 { store.recordImpression(post) }
             var lastTime = p.currentTime().seconds
             var stalledSeconds = 0
@@ -738,9 +776,9 @@ struct PostCardView: View {
         guard player != nil || gifURL != nil || ready || !introReady || playing || manualPlaybackRequested
                 || store.players.activeKey == post.stableID else { return }
         store.players.pause(post.stableID, owner: playbackOwner)
-        player = nil; gifURL = nil; ready = false; introReady = true; playing = false; waitingForPlayback = false
+        player = nil; playerMediaID = nil; gifURL = nil; ready = false; introReady = true; playing = false; waitingForPlayback = false
         manualPlaybackRequested = false
-        if inlineAttachment != nil {
+        if inlineAttachment != nil || post.automaticPreviewVideo != nil {
             inlineAttachment = nil; playbackError = nil; mediaStreamRetry = 0
         }
     }

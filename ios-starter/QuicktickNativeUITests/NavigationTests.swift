@@ -476,12 +476,10 @@ final class NavigationTests: XCTestCase {
 
     @MainActor func testAttachmentPreviewPlaysInCardBeforeFullscreen() {
         let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--ui-testing-preview-video"]
+        app.launchArguments = ["--ui-testing", "--ui-testing-preview-video", "-quicktick-video-autoplay-v1", "YES"]
         app.launch()
         let cardID = "pawchive:fanbox:fixture:preview:0"
-        let play = app.buttons["preview-video-" + cardID]
-        XCTAssertTrue(play.waitForExistence(timeout: 12))
-        play.tap()
+        // No tap: the visible cover must play its exact attached video.
         let inline = app.buttons["inline-play-" + cardID]
         XCTAssertTrue(inline.waitForExistence(timeout: 12))
         let actualFrame = app.otherElements["video-frame"].firstMatch
@@ -491,11 +489,30 @@ final class NavigationTests: XCTestCase {
         expectation(for: NSPredicate(format: "value == %@", "Playing"), evaluatedWith: inline)
         waitForExpectations(timeout: 15)
         let close = app.buttons["Close full screen video"]
-        XCTAssertFalse(close.exists, "First tap must stay inside the feed card")
+        XCTAssertFalse(close.exists, "Autoplay must stay inside the feed card")
+        XCTAssertGreaterThan(actualFrame.frame.height, 0)
+        // Portrait cover metadata must not constrain the landscape clip.
+        XCTAssertEqual(actualFrame.frame.width / max(1, actualFrame.frame.height), 16.0 / 9.0, accuracy: 0.15)
         app.buttons["fullscreen-" + cardID].tap()
-        XCTAssertTrue(close.waitForExistence(timeout: 12), "A second tap expands the playing video")
+        XCTAssertTrue(close.waitForExistence(timeout: 12), "A tap expands the playing video")
         close.tap()
         XCTAssertTrue(inline.waitForExistence(timeout: 10))
+    }
+
+    @MainActor func testAttachmentPreviewRespectsDisabledAutoplay() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--ui-testing-preview-video", "-quicktick-video-autoplay-v1", "NO"]
+        app.launch()
+        let cardID = "pawchive:fanbox:fixture:preview:0"
+        let play = app.buttons["preview-video-" + cardID]
+        XCTAssertTrue(play.waitForExistence(timeout: 12))
+        XCTAssertFalse(app.otherElements["video-frame"].exists)
+        play.tap()
+        let inline = app.buttons["inline-play-" + cardID]
+        XCTAssertTrue(inline.waitForExistence(timeout: 12))
+        expectation(for: NSPredicate(format: "value == %@", "Playing"), evaluatedWith: inline)
+        waitForExpectations(timeout: 15)
+        XCTAssertFalse(app.buttons["Close full screen video"].exists)
     }
 
     @MainActor func testHomeInlinePlaybackAndComicClose() {

@@ -181,6 +181,14 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
         (attachmentSummaries ?? []).compactMap { videoAttachment($0) }.first
     }
 
+    /// A preview is an alternate presentation of its exact video sibling,
+    /// not an unrelated video to start while scrolling. Keep audio-only
+    /// cards and all other providers on their existing playback behavior.
+    var automaticPreviewVideo: Post? {
+        guard providerKey == .pawchive, ["image", "gif"].contains(type.lowercased()) else { return nil }
+        return primaryVideoAttachment
+    }
+
     func audioAttachment(_ attachment: PostAttachmentSummary) -> Post? {
         guard attachment.kind.lowercased() == "audio" else { return nil }
         return playableAttachment(attachment)

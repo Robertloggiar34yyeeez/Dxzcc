@@ -1304,6 +1304,73 @@ final class NativeProviderAPITests: XCTestCase {
         } catch { }
     }
 
+    func testMegaFetchSuccessWithInvalidKeyIsNotAnEmptyFolder() {
+        XCTAssertNoThrow(try MegaGalleryFailure.validateFolderFetch(invalidKey: false))
+        XCTAssertThrowsError(try MegaGalleryFailure.validateFolderFetch(invalidKey: true)) { error in
+            guard let failure = error as? MegaGalleryFailure, case .invalidDecryptionKey = failure else {
+                return XCTFail("Expected the invalid folder-key failure, got \(error)")
+            }
+        }
+    }
+
+    func testMegaScanQueueVisitsRootThenNestedFilesAndHonorsLimit() {
+        let contents = ["root": ["folder", "root.mp4"], "folder": ["nested.mp4", "extra.mp4"]]
+        var queue = MegaScanQueue(root: "root", limit: 5)
+        var order: [String] = []
+        while let node = queue.next() {
+            order.append(node)
+            for child in contents[node] ?? [] { XCTAssertTrue(queue.append(child)) }
+        }
+        XCTAssertEqual(order, ["root", "folder", "root.mp4", "nested.mp4", "extra.mp4"])
+        XCTAssertFalse(queue.hasPending)
+        XCTAssertEqual(queue.remainingCapacity, 0)
+        XCTAssertFalse(queue.append("not-scanned.mp4"))
+    }
+
+    func testMegaFolderReportDistinguishesReadableFilesAndIncompleteScans() {
+        var report = MegaFolderScanReport()
+        report.folders = 2
+        XCTAssertTrue(report.emptyMessage.contains("no visible files"))
+        let mp4 = report.media(name: "clip.MP4  ", size: 4_096, decrypted: true)
+        XCTAssertEqual(mp4?.kind, "video")
+        XCTAssertEqual(mp4?.ext, "mp4")
+        XCTAssertNil(report.media(name: nil, size: 4096, decrypted: false))
+        XCTAssertNil(report.media(name: "archive.zip", size: 4096, decrypted: true))
+        XCTAssertNil(report.media(name: "cover.png", size: 31 * 1024 * 1024, decrypted: true))
+        XCTAssertEqual(report.files, 4)
+        XCTAssertEqual(report.unreadable, 1)
+        XCTAssertEqual(report.unsupported, 1)
+        XCTAssertEqual(report.limited, 1)
+        XCTAssertTrue(report.emptyMessage.contains("could not be read"))
+        report.truncated = true
+        XCTAssertTrue(report.emptyMessage.contains("safety limit"))
+    }
+
+    func testVideoCardGeometryPreservesActualPresentationSize() throws {
+        let viewport = CGSize(width: 390, height: 640)
+        for native in [CGSize(width: 1920, height: 1080), CGSize(width: 1080, height: 1920),
+                       CGSize(width: 720, height: 720)] {
+            let fitted = try XCTUnwrap(VideoCardGeometry.fit(native, inside: viewport))
+            XCTAssertLessThanOrEqual(fitted.width, viewport.width + 0.01)
+            XCTAssertLessThanOrEqual(fitted.height, viewport.height + 0.01)
+            XCTAssertEqual(fitted.width / fitted.height, native.width / native.height, accuracy: 0.001)
+        }
+        XCTAssertNil(VideoCardGeometry.fit(.zero, inside: viewport))
+    }
+
+    func testPawchiveCoverSelectsExactVideoRatherThanAudioOrPoster() throws {
+        let payload: [String: Any] = ["id": "p1", "service": "fanbox", "user": "42",
+            "file": ["name": "cover.jpg", "path": "/ab/cover.jpg"],
+            "attachments": [["name": "sound.wav", "path": "/ab/sound.wav"],
+                            ["name": "clip.mp4", "path": "/ab/clip.mp4"]]]
+        let posts = NativeProviderAPI.archiveItems(payload, provider: .pawchive)
+        let cover = try XCTUnwrap(posts.first(where: { $0.type == "image" }))
+        let video = try XCTUnwrap(posts.first(where: { $0.type == "video" }))
+        XCTAssertEqual(cover.automaticPreviewVideo?.stableID, video.stableID)
+        XCTAssertEqual(cover.automaticPreviewVideo?.mediaUrl, video.mediaUrl)
+        XCTAssertNil(video.automaticPreviewVideo)
+    }
+
     func testMegaTraversalTreatsPublicRootAndFolderAsContainers() {
         // MEGANodeType: file=0, folder=1, root=2, incoming=3, rubbish=4.
         XCTAssertFalse(MegaGalleryItem.isTraversalContainer(0))

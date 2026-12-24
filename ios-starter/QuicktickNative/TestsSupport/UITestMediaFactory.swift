@@ -33,11 +33,11 @@ actor UITestMediaFactory {
             var cover = Post(key: "pawchive:fanbox:fixture:preview:0", id: "preview",
                              provider: "pawchive", tags: ["fixture"], mediaUrl: image.absoluteString,
                              thumbUrl: image.absoluteString, type: "image")
-            cover.width = 320; cover.height = 180
+            cover.width = 320; cover.height = 480
             cover.caption = "Attachment preview fixture"
             cover.attachmentSummaries = [PostAttachmentSummary(id: "pawchive:fanbox:fixture:preview:1",
                 name: "fixture.mp4", kind: "video", mediaURL: clip.absoluteString)]
-            result.insert(cover, at: 0)
+            result = [cover, comic]
         }
         if ProcessInfo.processInfo.arguments.contains("--ui-testing-download-gif") {
             let gif = folder.appendingPathComponent("loop.gif")

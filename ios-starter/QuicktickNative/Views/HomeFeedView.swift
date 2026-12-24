@@ -1116,12 +1116,14 @@ struct HomeFeedView: View {
         // Prewarm at most one nearby direct native clip, only once the
         // visible video is advancing. Don't compete with its first frame.
         let upcoming = Array(store.posts.dropFirst(index + 1).prefix(2))
-        let candidate = autoplayVideos ? upcoming.first(where: { post in
-            guard post.type.lowercased() == "video", let url = URL(string: post.playbackSource.mediaUrl) else { return false }
-            return VideoStartupPolicy.directNativeFile(url)
-        }) : nil
+        let candidate: (card: Post, video: Post)? = autoplayVideos ? upcoming.compactMap { post -> (card: Post, video: Post)? in
+            let video = post.automaticPreviewVideo ?? post
+            guard video.type.lowercased() == "video", let url = URL(string: video.playbackSource.mediaUrl),
+                  VideoStartupPolicy.directNativeFile(url) else { return nil }
+            return (post, video)
+        }.first : nil
         var retained: Set<String> = [key]
-        if let candidate { retained.insert(candidate.stableID) }
+        if let candidate { retained.insert(candidate.card.stableID) }
         store.players.retain(retained)
         if let candidate {
             for _ in 0..<8 {
@@ -1130,10 +1132,10 @@ struct HomeFeedView: View {
                 do { try await Task.sleep(for: .milliseconds(125)) } catch { return }
             }
             if store.players.isActivelyPlaying(key),
-               let media = try? await store.resolver.resolve(candidate.playbackSource),
+               let media = try? await store.resolver.resolve(candidate.video.playbackSource),
                let url = media.mediaUrlURL,
                !Task.isCancelled, store.inlinePlaybackID == key, store.activeTab == 0 {
-                store.players.prewarm(key: candidate.stableID, url: url)
+                store.players.prewarm(key: candidate.card.stableID, url: url)
             }
         }
         for next in upcoming {
