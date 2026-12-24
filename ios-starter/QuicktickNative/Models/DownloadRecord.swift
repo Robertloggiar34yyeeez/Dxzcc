@@ -127,6 +127,7 @@ enum OfflineAttachmentCatalog {
         var posts: [String: Post] = [:]
         var playable: [String: [PostAttachmentSummary]] = [:]
         for record in records {
+            guard !Task.isCancelled else { return [:] }
             guard let post = record.offlinePost else { continue }
             posts[record.key] = post
             if ["audio", "video"].contains(post.type.lowercased()), let group = post.attachmentGroup {
@@ -137,6 +138,7 @@ enum OfflineAttachmentCatalog {
             }
         }
         for key in Array(posts.keys) {
+            guard !Task.isCancelled else { return [:] }
             guard var post = posts[key], !post.isAudio, let group = post.attachmentGroup,
                   let siblings = playable[group], !siblings.isEmpty else { continue }
             let attachments = siblings.filter { $0.id != post.stableID &&

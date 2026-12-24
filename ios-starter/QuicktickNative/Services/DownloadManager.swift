@@ -283,8 +283,12 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
                     let configuration = AVAssetDownloadConfiguration(asset: asset, title: record.title)
                     // Select audio and video on the same asset handed to the
                     // download task. Never perform a separate playlist GET.
-                    let selection = try await asset.load(.preferredMediaSelection)
-                    configuration.primaryContentConfiguration.mediaSelections = [selection]
+                    // A Hanime playlist can be single-use. Let the download
+                    // session open it directly without a foreground probe.
+                    if post.providerKey != .hanime {
+                        let selection = try await asset.load(.preferredMediaSelection)
+                        configuration.primaryContentConfiguration.mediaSelections = [selection]
+                    }
                     guard isPreparing(key, id: preparationID) else { return }
                     let transfer = hlsSession.makeAssetDownloadTask(downloadConfiguration: configuration)
                     task = transfer
@@ -739,10 +743,11 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
         generator.requestedTimeToleranceAfter = .zero
         defer { generator.cancelAllCGImageGeneration() }
         var frame = try? await generator.image(at: .zero)
-        if frame == nil {
-            // Some tracks start slightly after the movie timeline begins.
-            generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
-            frame = try? await generator.image(at: .zero)
+        if frame == nil, let track = try? await asset.loadTracks(withMediaType: .video).first,
+           let range = try? await track.load(.timeRange), range.start.isNumeric {
+            // Edit lists and local HLS can have a nonzero video start.
+            generator.requestedTimeToleranceAfter = CMTime(seconds: 0.1, preferredTimescale: 600)
+            frame = try? await generator.image(at: range.start)
         }
         let data = NSMutableData()
         guard let frame, let writer = CGImageDestinationCreateWithData(data as CFMutableData, "public.jpeg" as CFString, 1, nil) else { return nil }

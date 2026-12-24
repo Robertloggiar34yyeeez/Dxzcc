@@ -25,6 +25,7 @@ struct NativeSearchBar: View {
     @State private var showRedgifsNiches = false
     @State private var showArchiveArtistSetup = false
     @State private var showCoomerDirectory = false
+    @State private var pickedCoomerArtist: String?
     init(immersive: Bool = false, focusRequested: Binding<Bool> = .constant(false)) {
         self.immersive = immersive; _focusRequested = focusRequested
     }
@@ -124,8 +125,19 @@ struct NativeSearchBar: View {
             queryEditingControls
             submitButton
         }.padding(20)
-            .sheet(isPresented: $showCoomerDirectory, onDismiss: { suggestionRetry += 1 }) {
-                CoomerDirectorySheet(api: store.api, start: CoomerDirectory.searchPage(form.text))
+            .sheet(isPresented: $showCoomerDirectory, onDismiss: {
+                if let artist = pickedCoomerArtist, store.selectedProvider == .coomer {
+                    pickedCoomerArtist = nil
+                    form.archiveCreatorReference = artist
+                    form.archiveCreatorLabel = nil
+                    form.text = QueryParser.formatted(ParsedQuery(included: [], excluded: QueryParser.parse(form.text).excluded))
+                    submit()
+                } else { suggestionRetry += 1 }
+            }) {
+                CoomerDirectorySheet(api: store.api, start: CoomerDirectory.searchPage(form.text), pick: { reference in
+                    pickedCoomerArtist = reference
+                    showCoomerDirectory = false
+                })
             }
             .sheet(isPresented: $showArchiveArtistSetup, onDismiss: { suggestionRetry += 1 }) {
                 ArchiveArtistSetupView(provider: store.selectedProvider).environmentObject(store)
@@ -888,6 +900,7 @@ private struct ArchiveArtistSetupView: View {
 private struct CoomerDirectorySheet: View {
     let api: QuicktickAPIClient
     var start = CoomerDirectory.url
+    var pick: ((String) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var count = 0
     @State private var status = "Opening the artist directory…"
@@ -899,9 +912,10 @@ private struct CoomerDirectorySheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("\(count) saved artists").font(.headline)
                     Text(status).font(.caption).foregroundStyle(.secondary)
+                    if pick != nil { Text("Tap an artist to show their posts.").font(.caption) }
                     Toggle("Follow Next links automatically", isOn: $advance).font(.subheadline)
                 }.padding(.horizontal)
-                CoomerDirectoryBrowser(api: api, start: start, count: $count, status: $status, advance: $advance)
+                CoomerDirectoryBrowser(api: api, start: start, pick: pick, count: $count, status: $status, advance: $advance)
             }
             .navigationTitle("Collect Coomer artists")
             .navigationBarTitleDisplayMode(.inline)
@@ -914,6 +928,7 @@ private struct CoomerDirectorySheet: View {
 private struct CoomerDirectoryBrowser: UIViewRepresentable {
     let api: QuicktickAPIClient
     let start: URL
+    let pick: ((String) -> Void)?
     @Binding var count: Int
     @Binding var status: String
     @Binding var advance: Bool
@@ -946,6 +961,15 @@ private struct CoomerDirectoryBrowser: UIViewRepresentable {
         init(_ owner: CoomerDirectoryBrowser) { self.owner = owner }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            if action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
+               let page = webView.url, CoomerDirectory.allows(page),
+               let destination = action.request.url,
+               let reference = CoomerDirectory.profileReference(destination.absoluteString),
+               let pick = owner.pick {
+                task?.cancel()
+                pick(reference)
+                return .cancel
+            }
             guard action.targetFrame?.isMainFrame == true, action.request.httpMethod == "GET",
                   let url = action.request.url, CoomerDirectory.allows(url) else { return .cancel }
             return .allow

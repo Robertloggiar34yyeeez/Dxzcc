@@ -294,14 +294,14 @@ private struct DownloadContent: View {
     private var exportURLs: [URL] {
         catalogRecords.filter { selectedKeys.contains($0.key) }.compactMap(\.exportURL)
     }
-    private func refreshCatalog(_ records: [DownloadRecord]) {
+    private func refreshCatalog(_ records: [DownloadRecord], force: Bool = false) {
         let next = records.map(DownloadSearchIdentity.init)
-        guard next != recordIdentity else { return }
+        guard force || next != recordIdentity else { return }
         recordIdentity = next
         catalogRecords = records
         downloadOrder.reconcile(records: records)
         let searchable = records.map { "\($0.key)|\($0.provider)|\($0.title)|\($0.tags.joined(separator: ","))" }
-        if searchable != searchableIdentity {
+        if force || searchable != searchableIdentity {
             searchableIdentity = searchable
             scheduleSearch(records: records)
         }
@@ -309,15 +309,24 @@ private struct DownloadContent: View {
         // decoded offline posts. Rebuild only when playable paths change.
         let playable = records.filter { $0.state == .complete }
             .map { "\($0.key)|\($0.localMediaPath ?? "")|\($0.thumbnailLocalPath ?? "")|\($0.mediaType ?? "")|\($0.offlineHLSVerified == true)|\($0.videoValidationVersion ?? 0)|\($0.mediaWidth ?? 0)|\($0.mediaHeight ?? 0)" }
-        guard playable != offlineMediaIdentity else { return }
+        guard force || playable != offlineMediaIdentity else { return }
         offlineMediaIdentity = playable
         recordRevision &+= 1
         let revision = recordRevision
         cacheTask?.cancel()
         cacheTask = Task { @MainActor in
-            let built = await Task.detached(priority: .utility) {
+            // Coalesce bursts of first-frame writes and cancel the actual
+            // file scan if another catalog revision supersedes this one.
+            if offlineCacheReady {
+                do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            let scan = Task.detached(priority: .utility) {
                 OfflineAttachmentCatalog.posts(from: records)
-            }.value
+            }
+            let built = await withTaskCancellationHandler {
+                await scan.value
+            } onCancel: { scan.cancel() }
             guard !Task.isCancelled, revision == recordRevision else { return }
             offlinePostCache = built
             offlineCacheReady = true
@@ -480,7 +489,7 @@ private struct DownloadContent: View {
                     .transition(.move(edge: .trailing))
             }
         }.scrollContentBackground(.hidden).background(ThemeBackdrop()).navigationTitle("Downloads")
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .safeAreaInset(edge: .top, spacing: 0) {
                 if selecting && !immersive {
                     selectionControls
                         .frame(maxWidth: AppTheme.feedWidth)
@@ -489,7 +498,7 @@ private struct DownloadContent: View {
                         .frame(maxWidth: .infinity)
                         .background(AppTheme.dockChromeStyle)
                         .overlay(alignment: .top) { Rectangle().fill(AppTheme.border).frame(height: 1) }
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .transition(.opacity)
                 }
             }
             .toolbar {
@@ -592,7 +601,7 @@ private struct DownloadContent: View {
                 }
             } message: { Text("The saved files will be removed from this device. This cannot be undone.") }
             .onAppear {
-                refreshCatalog(manager.records)
+                refreshCatalog(manager.records, force: true)
                 onImmersiveChange(immersive)
             }
             .onReceive(manager.catalogDidChange) { refreshCatalog(manager.records) }
@@ -624,14 +633,14 @@ private struct DownloadContent: View {
             HStack(spacing: 10) {
                 if !exportURLs.isEmpty {
                     Button { DownloadExporter.share(exportURLs) } label: {
-                        Label("Export \(exportURLs.count)", systemImage: "square.and.arrow.up")
-                            .frame(maxWidth: .infinity, minHeight: 40)
+                        Label("Share \(exportURLs.count)", systemImage: "square.and.arrow.up")
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .accessibilityIdentifier("downloads-export-selected")
                 }
                 Button { confirmDelete = true } label: {
                     Label("Delete", systemImage: "trash")
-                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .disabled(selectedKeys.isEmpty)
                 .foregroundStyle(.orange)
@@ -640,7 +649,7 @@ private struct DownloadContent: View {
             .font(.subheadline.weight(.semibold))
             .buttonStyle(.bordered)
         }
-        .padding(14)
+        .padding(.horizontal, 12).padding(.vertical, 6)
         .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(AppTheme.border))
         .accessibilityIdentifier("downloads-selection-controls")
@@ -828,6 +837,7 @@ private struct DownloadTransferRow: View {
 /// The parent can refresh status labels without recreating decoded images,
 /// video surfaces, context menus, and SwiftUI playback observers in each card.
 private struct DownloadCachedCardRow: View, Equatable {
+    @State private var confirmingRemoval = false
     @EnvironmentObject private var store: AppStore
     let record: DownloadRecord
     let offlinePost: Post?
@@ -857,21 +867,30 @@ private struct DownloadCachedCardRow: View, Equatable {
                         }
                     }
                     Spacer()
-                    if !selecting, let url = record.exportURL {
-                        Button { DownloadExporter.share([url]) } label: {
-                            Label("Export", systemImage: "square.and.arrow.up")
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 13).padding(.vertical, 9)
-                                .background(AppTheme.elevatedSurface, in: Capsule())
-                                .overlay(Capsule().stroke(AppTheme.border))
+                    if !selecting {
+                        if let url = record.exportURL {
+                            Button { DownloadExporter.share([url]) } label: {
+                                Image(systemName: "square.and.arrow.up").frame(width: 48, height: 48)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("Share download")
+                            .accessibilityIdentifier("export-download-\(record.key)")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("export-download-\(record.key)")
+                        Button(role: .destructive) { confirmingRemoval = true } label: {
+                            Image(systemName: "trash").frame(width: 48, height: 48)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Delete download")
+                        .accessibilityIdentifier("delete-download-\(record.key)")
+                        .confirmationDialog("Delete this download?", isPresented: $confirmingRemoval,
+                                            titleVisibility: .visible) {
+                            Button("Delete", role: .destructive) { manager.delete(record) }
+                            Button("Cancel", role: .cancel) {}
+                        } message: { Text(record.title) }
                     }
                 }
                 .padding(.horizontal, AppTheme.contentMargin)
-                PostCardView(post: post, available: available, playbackTab: 3, offline: true,
-                             onDelete: { manager.delete(record) })
+                PostCardView(post: post, available: available, playbackTab: 3, offline: true)
                     .frame(maxWidth: .infinity)
                     .overlay { if selecting { selectionOverlay } }
                     .onAppear { if post.type == "video" { manager.requestFirstFrame(record) } }

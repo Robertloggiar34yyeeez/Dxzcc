@@ -356,6 +356,35 @@ final class NavigationTests: XCTestCase {
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: fields.firstMatch)
         waitForExpectations(timeout: 10)
     }
+    @MainActor func testDownloadSelectionActionsStayAboveDock() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--ui-testing-download-images"]
+        app.launch()
+        let tab = app.buttons["tab-Downloads"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 12))
+        tab.tap()
+        let select = app.buttons["downloads-select"]
+        XCTAssertTrue(select.waitForExistence(timeout: 10))
+        let share = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "export-download-")).firstMatch
+        let delete = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "delete-download-")).firstMatch
+        for _ in 0..<5 {
+            if share.isHittable && delete.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(share.isHittable)
+        XCTAssertTrue(delete.isHittable)
+        select.tap()
+        let all = app.buttons["Select all"].firstMatch
+        XCTAssertTrue(all.waitForExistence(timeout: 5))
+        all.tap()
+        for id in ["downloads-export-selected", "downloads-delete-selected"] {
+            let button = app.buttons[id]
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            XCTAssertTrue(button.isHittable)
+            XCTAssertLessThan(button.frame.maxY, tab.frame.minY)
+        }
+    }
+
     @MainActor func testDownloadedImagesUseNormalFeedAndCloseFullComic() {
         let app = XCUIApplication(); app.launchArguments = ["--ui-testing", "--ui-testing-download-images"]; app.launch()
         let homeCard = app.otherElements["post-media-test:video"]

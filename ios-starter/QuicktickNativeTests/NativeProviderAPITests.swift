@@ -1346,6 +1346,13 @@ final class NativeProviderAPITests: XCTestCase {
         _ = try first.makeSDK()
     }
 
+    func testLinkedMediaSwipeMovesOnlyOnePageAndIgnoresVerticalScroll() {
+        XCTAssertEqual(MegaGalleryStep.destination(index: 1, count: 250, translation: CGSize(width: -300, height: 10)), 2)
+        XCTAssertEqual(MegaGalleryStep.destination(index: 1, count: 3, translation: CGSize(width: 65, height: 0)), 0)
+        XCTAssertNil(MegaGalleryStep.destination(index: 1, count: 3, translation: CGSize(width: 60, height: 90)))
+        XCTAssertNil(MegaGalleryStep.destination(index: 0, count: 1, translation: CGSize(width: -120, height: 0)))
+    }
+
     func testListingLinkIsScopedToOnePostOneUseAndExpires() throws {
         let cache = RecentMegaLinks()
         let link = try XCTUnwrap(MegaShareLink.links(in: "https://mega.nz/folder/AbCd1234#abcdefghijklmnopqrstuv").first)

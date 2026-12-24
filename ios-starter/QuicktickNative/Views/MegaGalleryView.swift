@@ -552,6 +552,15 @@ private final class MegaGalleryModel: ObservableObject {
     }
 }
 
+enum MegaGalleryStep {
+    static func destination(index: Int, count: Int, translation: CGSize) -> Int? {
+        guard index >= 0, index < count, abs(translation.width) >= 42,
+              abs(translation.width) > abs(translation.height) * 1.4 else { return nil }
+        let next = index + (translation.width < 0 ? 1 : -1)
+        return next >= 0 && next < count ? next : nil
+    }
+}
+
 struct MegaGalleryView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
@@ -582,8 +591,10 @@ struct MegaGalleryView: View {
     private var items: [MegaGalleryItem] {
         if inline && !galleryActive { return [] }
         let remote = offline ? [] : model.items
+        let local = saved
+        guard !local.isEmpty else { return remote }
         let ids = Set(remote.map(\.id))
-        return remote + saved.filter { !ids.contains($0.key) }.compactMap(MegaGalleryItem.init(record:))
+        return remote + local.filter { !ids.contains($0.key) }.compactMap(MegaGalleryItem.init(record:))
     }
     private var selection: MegaGalleryItem? { items.first { $0.id == selected } }
 
@@ -628,7 +639,7 @@ struct MegaGalleryView: View {
             model.enteredGallery()
             if !inline { store.players.pauseAll() }
             if inline {
-                do { try await Task.sleep(for: .milliseconds(110)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(55)) } catch { return }
             }
             if !offline && model.items.isEmpty { await model.load(post: post, api: store.api, allowListing: true) }
             prepareSelected()
@@ -684,12 +695,19 @@ struct MegaGalleryView: View {
                         if !offline && !model.loading { Button("Try again") { Task { await model.load(post: post, api: store.api) } } }
                     }
                 } else {
-                    TabView(selection: $selected) {
-                        ForEach(items) { item in
-                            galleryPage(item).tag(item.id)
-                        }
+                    // Mount one page regardless of the number of files in the share.
+                    ZStack {
+                        Color.black
+                        if let item = selection { galleryPage(item).id(item.id) }
                     }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(DragGesture(minimumDistance: 18).onEnded { value in
+                        let list = items
+                        guard let index = list.firstIndex(where: { $0.id == selected }),
+                              let target = MegaGalleryStep.destination(index: index, count: list.count,
+                                                                      translation: value.translation) else { return }
+                        selected = list[target].id
+                    })
                     .frame(width: canvasSize?.width, height: canvasSize?.height)
                     .overlay { galleryArrows }
                     .overlay(alignment: .bottom) {
@@ -902,6 +920,10 @@ private struct MegaGalleryPage: View {
             videoReady = false; wantsPlayback = autoplay
             guard let url else { return }
             if item.kind == "video" || item.kind == "audio" {
+                if !url.isFileURL {
+                    do { try await Task.sleep(for: .milliseconds(65)) } catch { return }
+                }
+                guard !Task.isCancelled else { return }
                 let mediaItem = AVPlayerItem(url: url)
                 mediaItem.preferredForwardBufferDuration = url.isFileURL ? 0 : 1
                 let p = AVPlayer(playerItem: mediaItem)
@@ -909,7 +931,7 @@ private struct MegaGalleryPage: View {
                 p.isMuted = item.kind == "video" && store.muted
                 p.volume = item.kind == "video" && audio.isPlaying ? 0.25 : 1
                 player = p
-                if autoplay { p.playImmediately(atRate: 1) }
+                if autoplay && wantsPlayback { p.playImmediately(atRate: 1) }
                 var prior = -1.0, stalled = 0
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(1)) } catch { break }
