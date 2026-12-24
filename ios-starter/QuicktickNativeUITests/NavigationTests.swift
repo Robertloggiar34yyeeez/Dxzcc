@@ -377,12 +377,31 @@ final class NavigationTests: XCTestCase {
         let all = app.buttons["Select all"].firstMatch
         XCTAssertTrue(all.waitForExistence(timeout: 5))
         all.tap()
-        for id in ["downloads-export-selected", "downloads-delete-selected"] {
-            let button = app.buttons[id]
+        let bulkShare = app.buttons["downloads-export-selected"]
+        let bulkDelete = app.buttons["downloads-delete-selected"]
+        for button in [bulkShare, bulkDelete] {
             XCTAssertTrue(button.waitForExistence(timeout: 5))
-            XCTAssertTrue(button.isHittable)
-            XCTAssertLessThan(button.frame.maxY, tab.frame.minY)
         }
+        let scroll = app.scrollViews.firstMatch
+        XCTAssertTrue(scroll.exists)
+        for _ in 0..<3 { scroll.swipeUp() }
+        for button in [bulkShare, bulkDelete] {
+            XCTAssertTrue(button.isHittable)
+            XCTAssertTrue(button.isEnabled)
+            XCTAssertGreaterThanOrEqual(button.frame.minX, app.frame.minX)
+            XCTAssertLessThanOrEqual(button.frame.maxX, app.frame.maxX)
+            XCTAssertLessThan(button.frame.maxY, tab.frame.minY)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+        }
+        bulkDelete.tap()
+        let cancel = app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.tap()
+        XCTAssertTrue(bulkShare.isHittable)
+        bulkShare.tap()
+        XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 10) ||
+                      app.buttons["Save to Files"].exists ||
+                      app.otherElements["ActivityListView"].exists)
     }
 
     @MainActor func testDownloadedImagesUseNormalFeedAndCloseFullComic() {

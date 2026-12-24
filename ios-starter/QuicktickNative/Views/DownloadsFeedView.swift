@@ -299,6 +299,7 @@ private struct DownloadContent: View {
         guard force || next != recordIdentity else { return }
         recordIdentity = next
         catalogRecords = records
+        selectedKeys.formIntersection(Set(records.map(\.key)))
         downloadOrder.reconcile(records: records)
         let searchable = records.map { "\($0.key)|\($0.provider)|\($0.title)|\($0.tags.joined(separator: ","))" }
         if force || searchable != searchableIdentity {
@@ -354,7 +355,19 @@ private struct DownloadContent: View {
         }
     }
     var body: some View {
-        ZStack {
+        VStack(spacing: 0) {
+            // Reserve real layout space above the scrolling content. This
+            // keeps the bulk actions separate from the floating navigation dock.
+            if selecting && !immersive {
+                selectionControls
+                    .frame(maxWidth: AppTheme.feedWidth)
+                    .padding(.horizontal, AppTheme.contentMargin)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity)
+                    .background(AppTheme.surface)
+                    .layoutPriority(1)
+            }
+            ZStack {
                 GeometryReader { geometry in
                 ScrollViewReader { scrollProxy in
                 ScrollView {
@@ -428,7 +441,6 @@ private struct DownloadContent: View {
                         }
                     }
                     .padding(.horizontal, AppTheme.contentMargin)
-                    // Selection actions stay docked below while cards scroll.
                     if let error = manager.storageError {
                         Text(error).foregroundStyle(.orange)
                             .padding(.horizontal, AppTheme.contentMargin)
@@ -488,21 +500,12 @@ private struct DownloadContent: View {
                                   onClose: { immersive = false })
                     .transition(.move(edge: .trailing))
             }
-        }.scrollContentBackground(.hidden).background(ThemeBackdrop()).navigationTitle("Downloads")
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if selecting && !immersive {
-                    selectionControls
-                        .frame(maxWidth: AppTheme.feedWidth)
-                        .padding(.horizontal, AppTheme.contentMargin)
-                        .padding(.vertical, 9)
-                        .frame(maxWidth: .infinity)
-                        .background(AppTheme.dockChromeStyle)
-                        .overlay(alignment: .top) { Rectangle().fill(AppTheme.border).frame(height: 1) }
-                        .transition(.opacity)
-                }
             }
+        }
+            .scrollContentBackground(.hidden).background(ThemeBackdrop()).navigationTitle("Downloads")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !selecting {
                     Button { rhythm = true } label: { Label("Rhythm", systemImage: "waveform.path") }
                         .disabled(localPosts.isEmpty)
                         .accessibilityIdentifier("downloads-rhythm")
@@ -560,11 +563,12 @@ private struct DownloadContent: View {
                         }
                     }
                         .disabled(!immersive && !localPosts.contains(where: \.isImmersiveMedia))
+                    }
                     Button(selecting ? "Done" : "Select") {
                         selecting.toggle()
                         if !selecting { selectedKeys.removeAll() }
                     }
-                    .disabled(filteredRecords.isEmpty)
+                    .disabled(!selecting && (filteredRecords.isEmpty || immersive))
                     .accessibilityIdentifier("downloads-select")
                 }
             }
@@ -599,6 +603,7 @@ private struct DownloadContent: View {
                     selectedKeys.removeAll()
                     selecting = false
                 }
+                Button("Cancel", role: .cancel) {}
             } message: { Text("The saved files will be removed from this device. This cannot be undone.") }
             .onAppear {
                 refreshCatalog(manager.records, force: true)
@@ -613,6 +618,9 @@ private struct DownloadContent: View {
                 selectedKeys.removeAll()
                 scheduleSearch(records: manager.records)
             }
+            .onChange(of: selectedProviderID) { _, _ in
+                selectedKeys.removeAll()
+            }
             .onDisappear {
                 searchTask?.cancel(); cacheTask?.cancel()
                 onImmersiveChange(false)
@@ -624,27 +632,25 @@ private struct DownloadContent: View {
                 Text("\(selectedKeys.count) selected")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                Button(selectedKeys.count == filteredRecords.count ? "Clear" : "Select all") {
-                    selectedKeys = selectedKeys.count == filteredRecords.count
-                        ? [] : Set(filteredRecords.map(\.key))
+                let visibleKeys = Set(filteredRecords.map(\.key))
+                let allVisibleSelected = !visibleKeys.isEmpty && visibleKeys.isSubset(of: selectedKeys)
+                Button(allVisibleSelected ? "Clear" : "Select all") {
+                    selectedKeys = allVisibleSelected ? [] : visibleKeys
                 }
+                .disabled(visibleKeys.isEmpty)
                 .font(.caption.weight(.semibold))
             }
-            HStack(spacing: 10) {
-                if !exportURLs.isEmpty {
-                    Button { DownloadExporter.share(exportURLs) } label: {
-                        Label("Share \(exportURLs.count)", systemImage: "square.and.arrow.up")
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .accessibilityIdentifier("downloads-export-selected")
+            // Keep both actions present even when there is nothing exportable.
+            // At accessibility sizes, allow the labels to fit on separate rows.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    selectionShareButton
+                    selectionDeleteButton
                 }
-                Button { confirmDelete = true } label: {
-                    Label("Delete", systemImage: "trash")
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                VStack(spacing: 6) {
+                    selectionShareButton
+                    selectionDeleteButton
                 }
-                .disabled(selectedKeys.isEmpty)
-                .foregroundStyle(.orange)
-                .accessibilityIdentifier("downloads-delete-selected")
             }
             .font(.subheadline.weight(.semibold))
             .buttonStyle(.bordered)
@@ -654,6 +660,29 @@ private struct DownloadContent: View {
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(AppTheme.border))
         .accessibilityIdentifier("downloads-selection-controls")
     }
+    private var selectionShareButton: some View {
+        Button { DownloadExporter.share(exportURLs) } label: {
+            Label("Share", systemImage: "square.and.arrow.up")
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .disabled(exportURLs.isEmpty)
+        .accessibilityIdentifier("downloads-export-selected")
+        .accessibilityHint(exportURLs.isEmpty ? "No selected files can be exported" : "Share selected files")
+    }
+
+    private var selectionDeleteButton: some View {
+        Button(role: .destructive) { confirmDelete = true } label: {
+            Label("Delete", systemImage: "trash")
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .disabled(selectedKeys.isEmpty)
+        .accessibilityIdentifier("downloads-delete-selected")
+    }
+
     private func selectionOverlay(for record: DownloadRecord) -> some View {
         Button { toggleSelection(record.key) } label: {
             RoundedRectangle(cornerRadius: 19).fill(.black.opacity(0.001))

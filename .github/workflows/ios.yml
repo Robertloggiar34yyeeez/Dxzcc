@@ -9,6 +9,12 @@ on:
     paths-ignore: ['.github/workflows/keep-three-builds.yml']
   pull_request:
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: Apple Silicon runner image (both include Xcode 26.3)
+        type: choice
+        options: [macos-15, macos-26]
+        default: macos-15
 concurrency:
   group: quicktick-ios-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
@@ -18,9 +24,10 @@ jobs:
   ios:
     # Mirage's native sdcpp XCFramework ships arm64 device/simulator slices.
     # The Intel runner cannot link its x86_64 simulator tests.
-    # Runs #939 and #940 never acquired a hosted macOS-15 ARM runner.
-    # Use the standard macOS 26 ARM image, with the same pinned Xcode below.
-    runs-on: macos-26
+    # Runs #952 and #953 ended before macOS 26 was provisioned.
+    # Try the other standard ARM image; manual retries can select macOS 26.
+    # Neither label guarantees hosted capacity.
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
