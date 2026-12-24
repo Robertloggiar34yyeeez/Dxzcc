@@ -654,7 +654,15 @@ actor QuicktickAPIClient {
                             query: resolved, page: page, immersive: immersive)
                     }
                     if explicit != nil || (query.included.count == 1 && name.contains(" ")) { directory = try await self.creators(for: provider) }
-                    else {
+                    else if provider == .coomer {
+                        // Return can beat autocomplete. Join its directory task before
+                        // deciding that an exact creator name is a title search.
+                        do { directory = try await self.creators(for: provider) }
+                        catch {
+                            try Task.checkCancellation()
+                            directory = await self.cachedCreators(for: provider)
+                        }
+                    } else {
                         // Keyword browsing must not wait for a multi-megabyte creator index.
                         // Use the warm index; explicit artist searches still await the directory.
                         directory = await self.cachedCreators(for: provider)

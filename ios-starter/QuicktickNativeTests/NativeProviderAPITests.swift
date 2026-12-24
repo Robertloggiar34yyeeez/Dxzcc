@@ -1086,6 +1086,26 @@ final class NativeProviderAPITests: XCTestCase {
         XCTAssertNil(invalid.avatarURL(for: .kemono))
     }
 
+    func testWrappedCoomerPostWithNullUserRetainsExactCreator() {
+        let row: [String: Any] = ["id": "p1", "service": "onlyfans", "user": NSNull(),
+                                  "user_id": "demo", "file": ["name": "demo.jpg", "path": "/ab/demo.jpg"]]
+        let payload: [String: Any] = ["post": row]
+        XCTAssertTrue(NativeProviderAPI.archiveRowMatchesCreator(payload, service: "onlyfans", id: "demo"))
+        XCTAssertFalse(NativeProviderAPI.archiveRowMatchesCreator(payload, service: "onlyfans", id: "other"))
+        XCTAssertEqual(NativeProviderAPI.archiveItems(payload, provider: .coomer).first?.archiveCreatorReference,
+                       "creator:onlyfans:demo")
+    }
+
+    func testCoomerReturnBeforePredictionsUsesCreatorRoute() async throws {
+        let (api, session) = client(); defer { session.invalidateAndCancel() }
+        NativeProviderProtocol.log.reset()
+        let page = try await api.posts(provider: .coomer,
+            query: QueryParser.parse("fixture_artist"), page: 1)
+        XCTAssertFalse(page.items.isEmpty)
+        XCTAssertTrue(page.items.allSatisfy { $0.archiveCreatorReference == "creator:fanbox:42" })
+        XCTAssertEqual(NativeProviderProtocol.log.snapshot().last?.url?.path, "/api/v1/fanbox/user/42/posts")
+    }
+
     func testTypedArchiveArtistSearchUsesExactCreatorNotTitleSearch() async throws {
         let (api, session) = client(); defer { session.invalidateAndCancel() }
         for provider in [Provider.kemono, .coomer, .pawchive] {

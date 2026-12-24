@@ -130,8 +130,7 @@ struct ImmersiveFeedView: View {
         .sheet(isPresented: $preferencesVisible) { TasteOnboardingView() }
         .sheet(isPresented: $searchVisible) { NativeSearchBar(immersive: true) }
         .quicktickEdgeBack {
-            // Nested viewers close to their originating feed. The primary
-            // Immersive tab returns to Home without affecting page navigation.
+            guard interactiveCloseAllowed else { return }
             if let onClose { onClose() }
             else { Task { await store.selectFeedTab(0) } }
         }
@@ -335,7 +334,7 @@ struct ImmersiveFeedView: View {
             }
             return
         }
-        if dragAxis == .horizontal {
+        if interactiveCloseAllowed && dragAxis == .horizontal {
             let complete = horizontalCloseDrag >= viewport.width * 0.28 ||
                 (horizontalCloseDrag >= 50 && velocity.width >= 650)
             if complete {
@@ -772,12 +771,13 @@ private struct ImmersiveItemView: View {
                 ImmersiveTouchSurface(id: post.stableID, onSingleTap: {
                     if post.isImmersiveMedia { playing.toggle(); playing ? player?.play() : player?.pause() }
                 }, onDoubleTap: { normalizedX in
-                    interacted = true
                     if post.type.lowercased() == "video",
                        normalizedX <= 0.44 || normalizedX >= 0.56 {
                         guard playbackOwner != "immersive" else { return }
+                        interacted = true
                         seekImmersive(forward: normalizedX >= 0.56)
                     } else {
+                        interacted = true
                         if store.favorites[post.stableID] == nil { store.toggleFavorite(post) }
                         withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) { likePulse = true }
                     }

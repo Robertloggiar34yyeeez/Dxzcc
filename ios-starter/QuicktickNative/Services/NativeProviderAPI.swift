@@ -2727,9 +2727,14 @@ extension NativeProviderAPI {
 
     // Typed creator routes are embedded into the canonical post URL. Never
     // use arbitrary URLs from feed JSON for API requests.
+    static func archiveUserID(_ post: [String: Any]) -> String {
+        let user = text(post["user"])
+        return user.isEmpty ? text(post["user_id"]) : user
+    }
+
     static func archiveRowMatchesCreator(_ row: [String: Any], service: String, id: String) -> Bool {
         let post = (row["post"] as? [String: Any]) ?? row
-        return text(post["service"]).lowercased() == service.lowercased() && text(post["user"] ?? post["user_id"]) == id
+        return text(post["service"]).lowercased() == service.lowercased() && archiveUserID(post) == id
     }
 
     static func archivePostRoute(_ post: Post) -> (service: String, user: String, id: String)? {
@@ -2826,7 +2831,7 @@ extension NativeProviderAPI {
                              dateFormatter: ISO8601DateFormatter = ISO8601DateFormatter()) -> [Post] {
         guard provider.isArchive else { return [] }
         let row = archiveDetailRow(payload)
-        let service = text(row["service"]).lowercased(), user = text(row["user"] ?? row["user_id"])
+        let service = text(row["service"]).lowercased(), user = archiveUserID(row)
         let id = text(row["id"])
         let rawTitle = text(row["title"])
         let title = MegaShareLink.links(in: rawTitle).isEmpty ? rawTitle : "Linked media"

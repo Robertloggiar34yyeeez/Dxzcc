@@ -933,6 +933,7 @@ private struct MegaGalleryPage: View {
                 player = p
                 if autoplay && wantsPlayback { p.play() }
                 var prior = -1.0, stalled = 0
+                var bufferedEnd = 0.0
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(1)) } catch { break }
                     if p.currentItem?.status == .failed || p.status == .failed { failed = true; p.pause(); break }
@@ -944,8 +945,17 @@ private struct MegaGalleryPage: View {
                     let expecting = (inline && !fullscreenActive && item.kind == "video")
                         ? wantsPlayback : p.timeControlStatus != .paused
                     if expecting && !progressing {
-                        stalled += 1
-                        if stalled == 2 && inline && !fullscreenActive && wantsPlayback && item.kind == "video" {
+                        // The SDK socket is local, but its upstream can still be
+                        // filling. Count seconds without data, not buffering time.
+                        let end = mediaItem.loadedTimeRanges.map {
+                            CMTimeRangeGetEnd($0.timeRangeValue).seconds
+                        }.filter { $0.isFinite }.max() ?? 0
+                        stalled = end > bufferedEnd + 0.05 ? 0 : stalled + 1
+                        bufferedEnd = end
+                        if !url.isFileURL && p.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                            mediaItem.preferredForwardBufferDuration = 16
+                        }
+                        if stalled == 2 && p.timeControlStatus == .paused && inline && !fullscreenActive && wantsPlayback && item.kind == "video" {
                             p.play()
                         }
                     } else { stalled = 0 }

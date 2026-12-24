@@ -1,6 +1,6 @@
 # AGENTS.md — QuickTick / STEAMNX2
 
-**Build 77 — unit gate failed, CI in progress, device verification pending** — ImmersiveFeedView scopes close and edge seeking to secondary viewers. MegaGalleryView allows AVPlayer to buffer remote streams (8s preferred). NativeProviderAPI checks wrapped creator posts and accepts results/user_id variants. Version updated in project.yml and project.pbxproj. Verify creator pagination and isolation, playback stalls and gestures on device. Build 76 evidence below remains historical.
+**Build 78 — source updated, CI and device checks pending.** Previous workflow evidence below applies to Build 77.
 
 **Living engineering handoff.** Read this file before touching the repository. The actual remote source, checked-out commit, and GitHub Actions records override any stale status below. This file must change alongside every feature/fix and whenever new build or regression evidence is discovered.
 
@@ -32,7 +32,7 @@ The user's priorities are native playback, fast first paint, responsive scrollin
 | Pull request | [#46](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/46), open, unmerged |
 | PR base | `fix/quicktick-build57-media-search` |
 | Latest app-source commit | [22e1071](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/22e10719924bfc5d4f26f636144dd0125e5881ee) (CI source before this documentation-only update) |
-| Version / build | 1.4 / 77 (verified in `project.yml` and both app project configurations) |
+| Version / build | 1.4 / 78 (verified in `project.yml` and both app project configurations) |
 | Latest native iOS workflow | [#957 / 51643318095](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095), attempt 1, in progress |
 | Runner / toolchain | Apple Silicon `macos-15`, Xcode 26.3 (workflow also allows `macos-26`) |
 | Job | [ios · 159631887019](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095/job/159631887019), attempt 1 |
@@ -129,6 +129,7 @@ Validation checklist:
 | 72–73 | Adjacent poster warming, inactive-player release, selected-page-only folder gallery, cancellation on fast swipes, local still originals and first-frame video artwork, action reachability and search improvements. | Recheck swipe/vertical scroll, real authorized folder playback, offline complete files, first-frame generation, filters and memory. No global player/memory ceiling established. |
 | 74 | Bulk Share/Delete occupy real layout above scrolling content; both visible, 44pt targets; selection toolbar conflict reduction, explicit delete cancellation and UI regression. Runner default switched to macOS 15. | Runs #954 and later #955 cancelled before recorded steps. Verify selection with dock/mini player, large Dynamic Type; share sheet and delete confirm/cancel. |
 | 75 | Wrapped cover privacy, personalized count, up to five sampled likes, complete liked gallery, category rankings and recurring taste summary; canonical duplicates counted once per post. | Cancelled #955; check empty, one and many likes, weekly versus all-time behavior and accurate counts. |
+| 78 | QuicktickAPIClient awaits Coomer directory for cold name searches. NativeProviderAPI uses user_id for null user. ImmersiveFeedView guards separate edge-back action and seek interaction. MegaGalleryView tracks buffer growth and extends remote buffering on waits. Version bumped in both project files. | Source review only. Added NativeProviderAPITests for cold submit and wrapped identity. Verify on iPhone with mixed creator results, edge gestures, secondary viewers and constrained network playback. |
 | 77 | Secondary-viewer gesture scoping, MEGA buffering and wrapped creator response handling (files and device checks above). | [22e1071](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/22e10719924bfc5d4f26f636144dd0125e5881ee), [#957 / 51643318095](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095) attempt 1. IPA uploaded and simulator tests compiled. Step 30 failed at 19:18:37 UTC on 24 Dec 2026. Step 31 running. Test identity and cause unverified. Do not assume the same failure as #956. |
 | 76 | Full-bleed Wrapped art, blurred extension, editorial counts/headings, crossfade/slow zoom, grain and translucent controls; Reduce Motion support (`Views/SupportingViews.swift`). | [#956](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51614275533) attempt 1, app source `a6b6deb`: as of 24 Dec 2026, archive/IPA package and upload, and native app/simulator-test compilation passed. Unsigned IPA metadata listed; unit gate failed at 16:24:30 UTC, iPhone gate cancelled, iPad skipped, screenshots unverified (see incident below). Current app navigation swipe/manual; autoplay preview shown in chat is illustrative and not committed app behavior. Validate text legibility, aspect ratios, accessibility and memory during recap. |
 
