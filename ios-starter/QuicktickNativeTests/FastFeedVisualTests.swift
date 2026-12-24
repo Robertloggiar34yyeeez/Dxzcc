@@ -78,15 +78,26 @@ final class FastFeedVisualTests: XCTestCase {
         let a = post("manual-a-" + suffix, tags: ["long_hair"])
         let b = post("manual-b-" + suffix, tags: ["qipao"])
         store.favorites = [a.stableID: a, b.stableID: b]
+        defer { store.cancelManualVisualRefresh() }
+        // Cold taxonomy/model startup on a shared CI simulator can exceed
+        // ten seconds. Wait for the actual completion state with a deadline.
+        @MainActor func waitForScan() async {
+            let deadline = Date.now.addingTimeInterval(45)
+            while store.isManualVisualScanRunning && Date.now < deadline {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
         store.startManualVisualRefresh()
-        for _ in 0..<1000 where store.isManualVisualScanRunning { try? await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertFalse(store.isManualVisualScanRunning)
+        await waitForScan()
+        XCTAssertFalse(store.isManualVisualScanRunning, store.manualVisualProgress?.status ?? "No progress")
+        guard !store.isManualVisualScanRunning else { return }
         XCTAssertEqual(store.manualVisualProgress?.completed, 2)
         XCTAssertEqual(store.manualVisualProgress?.fraction, 1)
         let first = await store.visual.snapshot()
         store.startManualVisualRefresh()
-        for _ in 0..<1000 where store.isManualVisualScanRunning { try? await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertFalse(store.isManualVisualScanRunning)
+        await waitForScan()
+        XCTAssertFalse(store.isManualVisualScanRunning, store.manualVisualProgress?.status ?? "No progress")
+        guard !store.isManualVisualScanRunning else { return }
         XCTAssertEqual(store.manualVisualProgress?.completed, 2)
         let second = await store.visual.snapshot()
         XCTAssertEqual(first.liked, second.liked)

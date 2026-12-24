@@ -27,6 +27,18 @@ actor UITestMediaFactory {
         var comic = Post(key: "\(prefix):image",id: "2",provider: "Rule34",tags: ["still_tag"],mediaUrl: image.absoluteString,type: "image");comic.width=320;comic.height=1600
         var next = Post(key:"\(prefix):next",id:"3",provider:video.provider,tags:video.tags,mediaUrl:video.mediaUrl,thumbUrl:video.thumbUrl,type:"video");next.width=320;next.height=180
         var result = [video,comic,next]
+        if ProcessInfo.processInfo.arguments.contains("--ui-testing-preview-video") {
+            // An entirely local image plus the existing checked-in video.
+            // The production attachment resolver receives the actual sibling.
+            var cover = Post(key: "pawchive:fanbox:fixture:preview:0", id: "preview",
+                             provider: "pawchive", tags: ["fixture"], mediaUrl: image.absoluteString,
+                             thumbUrl: image.absoluteString, type: "image")
+            cover.width = 320; cover.height = 180
+            cover.caption = "Attachment preview fixture"
+            cover.attachmentSummaries = [PostAttachmentSummary(id: "pawchive:fanbox:fixture:preview:1",
+                name: "fixture.mp4", kind: "video", mediaURL: clip.absoluteString)]
+            result.insert(cover, at: 0)
+        }
         if ProcessInfo.processInfo.arguments.contains("--ui-testing-download-gif") {
             let gif = folder.appendingPathComponent("loop.gif")
             if let context = CGContext(data: nil, width: 160, height: 120, bitsPerComponent: 8, bytesPerRow: 0,

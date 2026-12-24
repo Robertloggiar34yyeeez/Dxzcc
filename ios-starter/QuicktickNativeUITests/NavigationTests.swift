@@ -412,6 +412,10 @@ final class NavigationTests: XCTestCase {
         app.launch()
         let surface = app.buttons["fullscreen-test:video"]
         XCTAssertTrue(surface.waitForExistence(timeout: 12))
+        let actualFrame = app.otherElements["video-frame"].firstMatch
+        XCTAssertTrue(actualFrame.waitForExistence(timeout: 12))
+        expectation(for: NSPredicate(format: "value == %@", "Ready"), evaluatedWith: actualFrame)
+        waitForExpectations(timeout: 12)
         surface.tap()
         let close = app.buttons["Close full screen video"]
         XCTAssertTrue(close.waitForExistence(timeout: 12))
@@ -468,6 +472,30 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Characters"].exists)
         XCTAssertTrue(app.staticTexts["Artists"].exists)
         XCTAssertTrue(app.staticTexts["Attributes"].exists)
+    }
+
+    @MainActor func testAttachmentPreviewPlaysInCardBeforeFullscreen() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--ui-testing-preview-video"]
+        app.launch()
+        let cardID = "pawchive:fanbox:fixture:preview:0"
+        let play = app.buttons["preview-video-" + cardID]
+        XCTAssertTrue(play.waitForExistence(timeout: 12))
+        play.tap()
+        let inline = app.buttons["inline-play-" + cardID]
+        XCTAssertTrue(inline.waitForExistence(timeout: 12))
+        let actualFrame = app.otherElements["video-frame"].firstMatch
+        XCTAssertTrue(actualFrame.waitForExistence(timeout: 12))
+        expectation(for: NSPredicate(format: "value == %@", "Ready"), evaluatedWith: actualFrame)
+        waitForExpectations(timeout: 12)
+        expectation(for: NSPredicate(format: "value == %@", "Playing"), evaluatedWith: inline)
+        waitForExpectations(timeout: 15)
+        let close = app.buttons["Close full screen video"]
+        XCTAssertFalse(close.exists, "First tap must stay inside the feed card")
+        app.buttons["fullscreen-" + cardID].tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 12), "A second tap expands the playing video")
+        close.tap()
+        XCTAssertTrue(inline.waitForExistence(timeout: 10))
     }
 
     @MainActor func testHomeInlinePlaybackAndComicClose() {

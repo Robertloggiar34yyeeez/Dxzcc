@@ -1304,6 +1304,16 @@ final class NativeProviderAPITests: XCTestCase {
         } catch { }
     }
 
+    func testMegaTraversalTreatsPublicRootAndFolderAsContainers() {
+        // MEGANodeType: file=0, folder=1, root=2, incoming=3, rubbish=4.
+        XCTAssertFalse(MegaGalleryItem.isTraversalContainer(0))
+        XCTAssertTrue(MegaGalleryItem.isTraversalContainer(1))
+        XCTAssertTrue(MegaGalleryItem.isTraversalContainer(2))
+        XCTAssertFalse(MegaGalleryItem.isTraversalContainer(3))
+        XCTAssertFalse(MegaGalleryItem.isTraversalContainer(4))
+        XCTAssertFalse(MegaGalleryItem.isTraversalContainer(-1))
+    }
+
     func testLinkedMediaRecognizesCandidateVideoContainersWithoutTreatingArchivesAsVideo() {
         for ext in ["mp4", "mov", "m4v", "webm", "mkv", "avi", "3gp"] {
             XCTAssertEqual(MegaGalleryItem.kind(for: ext), "video")

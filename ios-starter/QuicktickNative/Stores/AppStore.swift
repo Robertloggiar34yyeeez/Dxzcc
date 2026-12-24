@@ -64,7 +64,10 @@ final class AppStore: ObservableObject {
             selectedTopicTerm = nil
             searchDrafts.removeAll()
             if !queryText.isEmpty {
-                let plain = oldValue == .rule34 && !hadTopic && selectedProvider != .hanime
+                let containsArchiveIdentity = QueryParser.parse(queryText).included.contains {
+                    NativeProviderAPI.archiveCreatorRoute($0) != nil
+                }
+                let plain = oldValue == .rule34 && !hadTopic && !containsArchiveIdentity && selectedProvider != .hanime
                     ? SearchFilters.split(queryText).tags : ""
                 if plain != queryText { queryText = plain; return }
             }
@@ -242,7 +245,7 @@ final class AppStore: ObservableObject {
         visualScanStatus = "MobileCLIP installed · refreshing real-life visual preferences when idle"
         if visualAnalysisEnabled { scheduleIdleIntelligence() }
     }
-    let visual = VisualAnalysisService()
+    let visual: VisualAnalysisService
     @Published private(set) var visualScanStatus: String?
     @Published private(set) var manualVisualProgress: VisualRefreshProgress?
     var isManualVisualScanRunning: Bool { manualVisualProgress?.running == true }
@@ -288,7 +291,9 @@ final class AppStore: ObservableObject {
     lazy var downloads = DownloadManager(resolver: resolver)
     lazy var sync = QuicktickSyncService(api: api)
 
-    init(api: QuicktickAPIClient = QuicktickAPIClient(), localStorage: LocalStateStore = LocalStateStore()) {
+    init(api: QuicktickAPIClient = QuicktickAPIClient(), localStorage: LocalStateStore = LocalStateStore(),
+         visualDirectory: URL? = nil) {
+        self.visual = VisualAnalysisService(directory: visualDirectory)
         self.localStorage = localStorage
         self.feedPreviewPersistence = FeedPreviewPersistence(directory: localStorage.url.deletingLastPathComponent())
         self.api = api

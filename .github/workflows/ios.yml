@@ -262,7 +262,15 @@ jobs:
             fi
           fi
           boot_clean_iphone
-          run_iphone_tests QuicktickPreferencesTests xcodebuild-preferences-test -only-testing:QuicktickNativeUITests/NavigationTests/testPersonalPreferencesAndTabRefresh || failures=1
+          if ! run_iphone_tests QuicktickPreferencesTests xcodebuild-preferences-test -only-testing:QuicktickNativeUITests/NavigationTests/testPersonalPreferencesAndTabRefresh; then
+            if grep -q 'Timed out while acquiring background assertion' logs/xcodebuild-preferences-test.txt; then
+              echo '::warning::Simulator launch assertion timed out; retrying the full preferences test once'
+              boot_clean_iphone
+              run_iphone_tests QuicktickPreferencesRetryTests xcodebuild-preferences-retry-test -only-testing:QuicktickNativeUITests/NavigationTests/testPersonalPreferencesAndTabRefresh || failures=1
+            else
+              failures=1
+            fi
+          fi
           boot_clean_iphone
           run_iphone_tests QuicktickImmersiveTests xcodebuild-immersive-test -only-testing:QuicktickNativeUITests/NavigationTests/testImmersiveRailSnapsAndDoubleTapLikes || failures=1
           boot_clean_iphone

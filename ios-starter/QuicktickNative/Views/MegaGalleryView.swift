@@ -14,6 +14,13 @@ struct MegaGalleryItem: Identifiable, Hashable, Sendable {
     let size: Int64
     let handle: UInt64?
 
+    // SDK distinguishes a share/cloud root from an ordinary folder.
+    // Both are containers. Incoming and rubbish roots are not part of an
+    // authorized folder-link subtree and must not be traversed.
+    static func isTraversalContainer(_ rawType: Int) -> Bool {
+        rawType == MEGANodeType.folder.rawValue || rawType == MEGANodeType.root.rawValue
+    }
+
     static func kind(for ext: String) -> String? {
         switch ext.lowercased() {
         case "mp4", "m4v", "mov", "3gp", "3g2", "mpg", "mpeg", "ts", "webm", "mkv", "avi": return "video"
@@ -214,12 +221,12 @@ private final class MegaGalleryModel: ObservableObject {
         while let node = pending.popLast(), traversed < 5_000 {
             traversed += 1
             if node.base64Handle == handle {
-                guard (kind == .file && node.type == .file) || (kind == .folder && node.type == .folder) else {
+                guard (kind == .file && node.type == .file) || (kind == .folder && MegaGalleryItem.isTraversalContainer(node.type.rawValue)) else {
                     throw MegaGalleryFailure.unavailable
                 }
                 return node
             }
-            if node.type == .folder {
+            if MegaGalleryItem.isTraversalContainer(node.type.rawValue) {
                 let children = api.children(forParent: node)
                 let count = min(children.size, 5_000 - traversed - pending.count)
                 if count > 0 {
@@ -270,6 +277,9 @@ private final class MegaGalleryModel: ObservableObject {
                 guard operation == ticket else { throw CancellationError() }
                 try await request { api.fetchNodes(with: $0) }
                 guard operation == ticket, let root = api.rootNode else { throw MegaGalleryFailure.unavailable }
+                guard MegaGalleryItem.isTraversalContainer(root.type.rawValue) else {
+                    throw MegaGalleryFailure.unavailable
+                }
                 let selected = try await selectedRoot(link, root: root, api: api)
                 guard operation == ticket else { throw CancellationError() }
                 // Yield periodically even with a large shared folder. Only
@@ -278,7 +288,7 @@ private final class MegaGalleryModel: ObservableObject {
                 var traversed = 0
                 while let node = pending.popLast(), traversed < 5_000, discovered.count < 250 {
                     traversed += 1
-                    if node.type == .folder {
+                    if MegaGalleryItem.isTraversalContainer(node.type.rawValue) {
                         let children = api.children(forParent: node)
                         let count = max(0, min(children.size, 5_000 - traversed - pending.count))
                         if count < children.size { truncated = true }

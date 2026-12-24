@@ -19,7 +19,7 @@ struct PostCardView: View {
     // Other callers (Downloads/Favorites) retain their local presentation.
     var onOpenFullImage: (() -> Void)?
     @State private var showLinkedGallery = false
-    @State private var attachedVideo: Post?
+    @State private var inlineAttachment: Post?
     @State private var comments = false
     @State private var resumeAfterComments = false
     @State private var tags = false
@@ -29,7 +29,6 @@ struct PostCardView: View {
     @State private var creditedArtists: [String] = []
     @State private var fullImage = false
     @State private var readingManga = false
-    @State private var pendingVideoFullscreen = false
     @State private var player: AVPlayer?
     @State private var gifURL: URL?
     @State private var measuredHomeSize: CGSize?
@@ -49,6 +48,10 @@ struct PostCardView: View {
     @State private var completion = 0.0
     @State private var showLikeHeart = false
     @State private var likeHeartSequence = 0
+    // The card retains its identity for visibility, watch history and the
+    // player pool, while the exact selected sibling supplies the media URL.
+    private var playbackPost: Post { inlineAttachment ?? post }
+    private var displaysVideo: Bool { inlineAttachment != nil || post.type.lowercased() == "video" || isWebsitePost }
     private var playbackOwner: String { offline ? "downloads" : (playbackTab == 2 ? "favorites" : "home") }
     private var requestedInlinePlayback: Bool {
         store.inlinePlaybackID == post.stableID && store.pausedPlaybackID != post.stableID &&
@@ -80,7 +83,7 @@ struct PostCardView: View {
         measuredHomeSize = size
     }
     private var playbackTaskID: String {
-        "\(store.inlinePlaybackID ?? ""): \(store.pausedPlaybackID ?? ""): \(store.isForeground): \(store.isStudioPresented): \(store.activeTab): \(offline ? "offline" : store.feedRevision.uuidString):\(store.isManualVisualScanRunning):\(autoplayVideos):\(skipVideoIntros):\(skipHavenIntros):\(skipHanimeIntros):\(mediaStreamRetry):\(manualPlaybackRequested):\(showLinkedGallery)"
+        "\(store.inlinePlaybackID ?? ""): \(store.pausedPlaybackID ?? ""): \(store.isForeground): \(store.isStudioPresented): \(store.activeTab): \(offline ? "offline" : store.feedRevision.uuidString):\(store.isManualVisualScanRunning):\(autoplayVideos):\(skipVideoIntros):\(skipHavenIntros):\(skipHanimeIntros):\(mediaStreamRetry):\(manualPlaybackRequested):\(showLinkedGallery):\(inlineAttachment?.stableID ?? "")"
     }
 
     var body: some View {
@@ -120,10 +123,6 @@ struct PostCardView: View {
                 MegaGalleryView(post: linkedGalleryPost, offline: offline, manager: store.downloads)
                     .environmentObject(store)
             }
-            .fullScreenCover(item: $attachedVideo) { video in
-                ArchiveAttachedVideoView(post: video, offline: offline, audio: store.audio)
-                    .environmentObject(store)
-            }
             .sheet(isPresented: $tags) { PostTagsView(post: post) }
             .fullScreenCover(isPresented: $hanimeBrowser) {
                 if let url = HanimeGeneratedAPI.watchURL(for: post) {
@@ -151,7 +150,7 @@ struct PostCardView: View {
             }) {
                 if let player {
                     FullScreenVideoView(player: player, postID: post.stableID,
-                                        exportURL: offline ? DownloadExporter.localFileURL(post.mediaUrl) : nil) {
+                                        exportURL: offline ? DownloadExporter.localFileURL(playbackPost.mediaUrl) : nil) {
                         store.fullScreenPlaybackID = nil
                     }
                 }
@@ -220,12 +219,6 @@ struct PostCardView: View {
                 }
             }
             .onChange(of: fullImage) { _, shown in if shown { store.players.pauseAll() } }
-            .onChange(of: player != nil && introReady) { _, isPlayable in
-                guard isPlayable, pendingVideoFullscreen, store.activeTab == playbackTab else { return }
-                pendingVideoFullscreen = false
-                store.fullScreenPlaybackID = post.stableID
-            }
-            .onDisappear { pendingVideoFullscreen = false }
             .onChange(of: store.muted) { _, value in player?.isMuted = value }
             .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { note in
                 guard let item = note.object as? AVPlayerItem, item === player?.currentItem else { return }
@@ -245,7 +238,7 @@ struct PostCardView: View {
                 // video player to reconcile on each global playback change.
                 guard !Task.isCancelled else { return }
                 guard !showLinkedGallery, !(fullBleed && post.hasMegaFolder == true) else { stopPlayback(); return }
-                guard post.isImmersiveMedia else { stopPlayback(); return }
+                guard post.isImmersiveMedia || inlineAttachment != nil else { stopPlayback(); return }
                 guard store.inlinePlaybackID == post.stableID, store.activeTab == playbackTab, store.isForeground, !store.isStudioPresented, !store.isManualVisualScanRunning else { stopPlayback(); return }
                 guard autoplayVideos || manualPlaybackRequested else { stopPlayback(); return }
                 // Erome Home shows unresolved album summaries. Autoplaying
@@ -302,7 +295,6 @@ struct PostCardView: View {
                     Text(playbackError).font(.caption).foregroundStyle(.orange)
                     if !offline, HanimeGeneratedAPI.watchURL(for: post) != nil {
                         Button {
-                            pendingVideoFullscreen = false
                             store.players.pause(post.stableID, owner: playbackOwner)
                             hanimeBrowser = true
                         } label: {
@@ -479,10 +471,10 @@ struct PostCardView: View {
                             openMediaFullscreen()
                         }
                     })
-                    .accessibilityLabel("Open full screen \(post.type.lowercased() == "video" ? "video" : "image")")
+                    .accessibilityLabel(displaysVideo ? "Play or open full screen video" : (post.primaryVideoAttachment != nil ? "Play attached video" : "Open full screen image"))
                     .accessibilityHint("Double tap the media to like")
                     .accessibilityIdentifier("fullscreen-\(post.stableID)")
-            } else if post.type.lowercased() == "video" || isWebsitePost {
+            } else if displaysVideo || post.primaryVideoAttachment != nil {
                 Button {
                     openMediaFullscreen()
                 } label: {
@@ -523,13 +515,9 @@ struct PostCardView: View {
         }
         .overlay(alignment: .center) {
             VStack(spacing: 10) {
-                if ["image", "gif"].contains(post.type.lowercased()), let video = post.primaryVideoAttachment {
-                    Button {
-                        // A cached summary may only have an index; use its
-                        // exact sibling if it has already been loaded.
-                        attachedVideo = video.mediaUrl.isEmpty && !offline
-                            ? (store.postForID(video.stableID) ?? video) : video
-                    } label: {
+                if inlineAttachment == nil, ["image", "gif"].contains(post.type.lowercased()),
+                   let video = post.primaryVideoAttachment {
+                    Button { startPreviewVideo(video) } label: {
                         Label("Play video", systemImage: "play.fill")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
@@ -558,7 +546,7 @@ struct PostCardView: View {
                 AudioPostPlayButton(audio: store.audio, post: post,
                                     manager: offline ? nil : store.downloads, labeled: !post.previewImageURLs.isEmpty)
                     .padding(10)
-            } else if post.isImmersiveMedia {
+            } else if post.isImmersiveMedia || inlineAttachment != nil {
                 Button {
                     if playbackError != nil {
                         store.players.release(post.stableID)
@@ -584,8 +572,11 @@ struct PostCardView: View {
                     .accessibilityLabel(playbackError != nil ? "Retry media" : requestedInlinePlayback ? "Pause media" : "Play media")
                     .accessibilityValue(waitingForPlayback ? "Buffering" : playing ? "Playing" : "Paused")
             } else {
-                Button { openMediaFullscreen() } label: {
-                    Label(post.providerKey == .nhentai ? "Read manga" : "View full", systemImage: post.providerKey == .nhentai ? "book.fill" : "arrow.up.left.and.arrow.down.right")
+                Button {
+                    if post.primaryVideoAttachment != nil { openOriginalImage() }
+                    else { openMediaFullscreen() }
+                } label: {
+                    Label(post.providerKey == .nhentai ? "Read manga" : (post.primaryVideoAttachment != nil ? "View image" : "View full"), systemImage: post.providerKey == .nhentai ? "book.fill" : "arrow.up.left.and.arrow.down.right")
                         .font(.caption.weight(.semibold)).padding(12).background(.ultraThinMaterial, in: Capsule())
                 }.buttonStyle(.plain).padding(10).accessibilityLabel("View full image")
             }
@@ -603,40 +594,68 @@ struct PostCardView: View {
         showLinkedGallery = true
     }
 
+    private func startPreviewVideo(_ video: Post) {
+        // Never open fullscreen as a side effect of resolving a preview.
+        // Preserve the selected attachment rather than substituting another.
+        let selected = video.mediaUrl.isEmpty && !offline
+            ? (store.postForID(video.stableID) ?? video) : video
+        guard !selected.isAudio, selected.type.lowercased() == "video" else { return }
+        store.players.release(post.stableID)
+        player = nil; gifURL = nil; ready = false; playbackError = nil
+        mediaStreamRetry = 0
+        inlineAttachment = selected
+        manualPlaybackRequested = true
+        store.pausedPlaybackID = nil
+        store.inlinePlaybackID = post.stableID
+    }
+
+    private func openOriginalImage() {
+        if let onOpenFullImage { onOpenFullImage() }
+        else { fullImage = true }
+    }
+
     private func openMediaFullscreen() {
         if post.hasMegaFolder == true { openLinkedGallery(); return }
         if post.providerKey == .nhentai { readingManga = true; return }
-        if post.type.lowercased() == "video" || isWebsitePost {
-            if player != nil && introReady { store.fullScreenPlaybackID = post.stableID }
-            else {
-                pendingVideoFullscreen = true
-                if player == nil {
-                    manualPlaybackRequested = true
-                    store.pausedPlaybackID = nil
-                    store.inlinePlaybackID = post.stableID
-                }
+        if inlineAttachment == nil, ["image", "gif"].contains(post.type.lowercased()),
+           let video = post.primaryVideoAttachment {
+            startPreviewVideo(video)
+            return
+        }
+        if displaysVideo {
+            if player != nil && ready && introReady {
+                store.fullScreenPlaybackID = post.stableID
+            } else {
+                // First touch of an unprepared preview requests local card
+                // playback. Only a subsequent tap on a ready player expands.
+                manualPlaybackRequested = true
+                store.pausedPlaybackID = nil
+                store.inlinePlaybackID = post.stableID
             }
-        } else if let onOpenFullImage {
-            onOpenFullImage()
         } else {
-            fullImage = true
+            openOriginalImage()
         }
     }
     private func preparePlayback() async {
+        let target = playbackPost
         preparing = true; playbackError = nil; playing = false; waitingForPlayback = false
         defer { preparing = false; waitingForPlayback = false; reportWatch() }
         do {
             let resolved: ResolvedMedia
             if offline {
-                guard let local = URL(string: post.mediaUrl), local.isFileURL, FileManager.default.fileExists(atPath: local.path) else { throw APIError.server("Downloaded file is missing.") }
-                resolved = ResolvedMedia(mediaUrl: post.mediaUrl, type: post.type)
-            } else if mediaStreamRetry == 0, let prepared = store.players.preparedURL(for: post.stableID) {
-                resolved = ResolvedMedia(mediaUrl: prepared.absoluteString, type: post.type)
-            } else { resolved = try await store.resolver.resolve(mediaStreamRetry == 0 ? post.playbackSource : post,
+                guard let local = URL(string: target.mediaUrl), local.isFileURL,
+                      FileManager.default.fileExists(atPath: local.path) else { throw APIError.server("Downloaded file is missing.") }
+                resolved = ResolvedMedia(mediaUrl: target.mediaUrl, type: target.type)
+            } else if target.stableID == post.stableID, mediaStreamRetry == 0,
+                      let prepared = store.players.preparedURL(for: post.stableID) {
+                resolved = ResolvedMedia(mediaUrl: prepared.absoluteString, type: target.type)
+            } else { resolved = try await store.resolver.resolve(mediaStreamRetry == 0 ? target.playbackSource : target,
                 refresh: mediaStreamRetry > 0,
-                hanimeVariant: post.providerKey == .hanime ? min(2, mediaStreamRetry) : 0) }
-            guard !Task.isCancelled, store.inlinePlaybackID == post.stableID, store.activeTab == playbackTab, store.isForeground, let url = URL(string: resolved.mediaUrl) else { return }
-            if post.type.lowercased() == "gif" {
+                hanimeVariant: target.providerKey == .hanime ? min(2, mediaStreamRetry) : 0) }
+            guard !Task.isCancelled, playbackPost.stableID == target.stableID,
+                  store.inlinePlaybackID == post.stableID, store.activeTab == playbackTab,
+                  store.isForeground, let url = URL(string: resolved.mediaUrl) else { return }
+            if target.type.lowercased() == "gif" {
                 gifURL = url; playing = store.pausedPlaybackID != post.stableID; preparing = false
                 if playing, store.activeTab == 0 { store.recordImpression(post) }
                 while !Task.isCancelled, store.inlinePlaybackID == post.stableID, store.activeTab == playbackTab, store.isForeground {
@@ -647,7 +666,8 @@ struct PostCardView: View {
             }
             if offline {
                 try await store.players.prepareLocalPlayback(key: post.stableID, url: url, owner: playbackOwner)
-                guard !Task.isCancelled, store.inlinePlaybackID == post.stableID,
+                guard !Task.isCancelled, playbackPost.stableID == target.stableID,
+                      store.inlinePlaybackID == post.stableID,
                       store.activeTab == playbackTab, store.isForeground else { return }
             }
             let p: AVPlayer
@@ -666,7 +686,8 @@ struct PostCardView: View {
             var stalledSeconds = 0
             var hasAdvanced = false
             var resumedThisStall = false
-            while !Task.isCancelled, store.inlinePlaybackID == post.stableID, store.activeTab == playbackTab, store.isForeground {
+            while !Task.isCancelled, playbackPost.stableID == target.stableID,
+                  store.inlinePlaybackID == post.stableID, store.activeTab == playbackTab, store.isForeground {
                 do { try await Task.sleep(for: .seconds(1)) } catch { break }
                 let seconds = p.currentTime().seconds
                 let advancing = seconds.isFinite && lastTime.isFinite && abs(seconds - lastTime) >= 0.05
@@ -719,6 +740,9 @@ struct PostCardView: View {
         store.players.pause(post.stableID, owner: playbackOwner)
         player = nil; gifURL = nil; ready = false; introReady = true; playing = false; waitingForPlayback = false
         manualPlaybackRequested = false
+        if inlineAttachment != nil {
+            inlineAttachment = nil; playbackError = nil; mediaStreamRetry = 0
+        }
     }
 }
 

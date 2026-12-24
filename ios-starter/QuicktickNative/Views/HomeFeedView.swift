@@ -612,7 +612,7 @@ struct HomeFeedView: View {
         }
         let mountedScroll = trackedScroll
         .onAppear {
-            playableIDs = Set(store.posts.filter { $0.isImmersiveMedia || $0.hasMegaFolder == true }.map(\.stableID))
+            playableIDs = Set(store.posts.filter { $0.isImmersiveMedia || $0.hasMegaFolder == true || $0.primaryVideoAttachment != nil }.map(\.stableID))
             visibleFrameCache.remountGraceUntil = Date().addingTimeInterval(0.85)
             // Tab transitions clear the active player, but the Home feed's
             // previously visible post is still known before SwiftUI delivers
@@ -735,7 +735,7 @@ struct HomeFeedView: View {
             }
         let postChangeScroll = visualScroll
             .onChange(of: postSignature) { _, _ in
-                playableIDs = Set(store.posts.filter { $0.isImmersiveMedia || $0.hasMegaFolder == true }.map(\.stableID))
+                playableIDs = Set(store.posts.filter { $0.isImmersiveMedia || $0.hasMegaFolder == true || $0.primaryVideoAttachment != nil }.map(\.stableID))
                 // Do not replace topic cards during a feed pagination.
                 if themeSuggestions.isEmpty { refreshThemeSuggestions() }
             }
