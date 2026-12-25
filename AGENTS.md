@@ -29,6 +29,9 @@ The user's priorities are native playback, fast first paint, responsive scrollin
 |---|---|
 | Repo | [Robertloggiar34yyeeez/Dxzcc](https://github.com/Robertloggiar34yyeeez/Dxzcc) |
 | Active branch | `feat/quicktick-build80-archive-pager` |
+| Pull request | [#47](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/47), open, unmerged |
+| App source | [1b3a36c](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/1b3a36c1c0b798e4c6fa8d44fe16d132eee4d09c) |
+| Native iOS | [#960 / 51759274264](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51759274264), job 160010429105 queued. Check validation, archive, artifacts and test gates. |
 | Parent pull request | [#46](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/46), open, unmerged |
 | PR base | `feat/quicktick-build62-mega-gallery` |
 | Parent app-source commit | [b5575cb](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/b5575cbbcee1b5a33e83c98bbc438180fc004699) |
