@@ -1,6 +1,6 @@
 # AGENTS.md — QuickTick / STEAMNX2
 
-**Build 79 — Run #959 archiving (attempt 1). Device verification pending.**
+**Build 80 — Home galleries. CI and device verification pending.**
 
 **Living engineering handoff.** Read this file before touching the repository. The actual remote source, checked-out commit, and GitHub Actions records override any stale status below. This file must change alongside every feature/fix and whenever new build or regression evidence is discovered.
 
@@ -28,12 +28,12 @@ The user's priorities are native playback, fast first paint, responsive scrollin
 | Item | Current value |
 |---|---|
 | Repo | [Robertloggiar34yyeeez/Dxzcc](https://github.com/Robertloggiar34yyeeez/Dxzcc) |
-| Active branch | `feat/quicktick-build62-mega-gallery` |
-| Pull request | [#46](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/46), open, unmerged |
-| PR base | `fix/quicktick-build57-media-search` |
-| Latest app-source commit | [b5575cb](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/b5575cbbcee1b5a33e83c98bbc438180fc004699) |
-| Version / build | 1.4 / 79 (verified in `project.yml` and both app project configurations) |
-| Latest native iOS workflow | [#959 / 51752654774](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774), attempt 1, [ios · 159988904692](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/job/159988904692). Swift/project validation (6) and package resolution (24) passed. Archive (26) in progress. No artifacts listed yet. |
+| Active branch | `feat/quicktick-build80-archive-pager` |
+| Parent pull request | [#46](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/46), open, unmerged |
+| PR base | `feat/quicktick-build62-mega-gallery` |
+| Parent app-source commit | [b5575cb](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/b5575cbbcee1b5a33e83c98bbc438180fc004699) |
+| Version / build | 1.4 / 80 (verified in `project.yml` and both app project configurations) |
+| Parent native iOS workflow | [#959 / 51752654774](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774), attempt 1, [ios · 159988904692](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/job/159988904692). Swift/project validation (6) and package resolution (24) passed. Archive and IPA upload passed (artifact 17837147711). Simulator compilation (29) in progress. |
 | Runner / toolchain | Apple Silicon `macos-15`, Xcode 26.3 (workflow also allows `macos-26`) |
 | Build 77 job | [ios · 159631887019](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095/job/159631887019), attempt 1 |
 | Build 77 last observed gate / first failure | Archive, packaging, IPA upload and simulator test compilation passed (26–29). First failure at step 30 (`Native unit tests gate`) on 24 Dec 2026 at 19:18:37 UTC. iPhone tests cancelled (31), iPad skipped (33). Run cancelled. |
@@ -184,3 +184,9 @@ SupportingViews, AppStore and ImmersiveFeedView fit foreground previews, mix sti
 
 
 - 25 Dec 2026 · `b5575cb` · [#959 attempt 1](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/attempts/1) reached archive after successful package resolution. No failed step observed. Verify IPA availability, iOS 26 launch, unit and both UI gates, then review screenshots and device behavior.
+
+### Build 80
+
+HomeFeedView groups visible Coomer and Pawchive images and videos in source order, preserving filters and separate audio. PostCardView centers Home media, uses a shared selection in inline and fullscreen pagers and mounts only the selected expanded player. NativeProviderAPITests covers mixed rows and singletons. Based on #46 a320ef0. No local Swift toolchain. Verify horizontal paging, zoom, returning to the same page, centered portrait media and vertical feed pagination on iPhone and iPad.
+
+Coomer Search defaults to Creators only. Disable this toggle for general keyword searches. NativeSearchBar, NativeProviderAPI and AppStore preserve creator routes with extra terms, validate service and user on refresh and pagination, and prevent unrelated warm fallback. Added synthetic pagination and identity checks. Verify live directory availability and search results on device.

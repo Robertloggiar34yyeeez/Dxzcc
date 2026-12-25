@@ -25,6 +25,7 @@ struct NativeSearchBar: View {
     @State private var showRedgifsNiches = false
     @State private var showArchiveArtistSetup = false
     @State private var showCoomerDirectory = false
+    @State private var creatorsOnly = true
     @State private var pickedCoomerArtist: String?
     init(immersive: Bool = false, focusRequested: Binding<Bool> = .constant(false)) {
         self.immersive = immersive; _focusRequested = focusRequested
@@ -82,6 +83,7 @@ struct NativeSearchBar: View {
         VStack(alignment: .leading, spacing: 16) {
             inputRow
             if store.selectedProvider == .coomer, form.archiveCreatorReference == nil {
+                Toggle("Creators only", isOn: $creatorsOnly)
                 Button(CoomerDirectory.searchPage(form.text) == CoomerDirectory.url
                        ? "Collect Coomer artists" : "Find this artist on Coomer", systemImage: "person.2.badge.plus") {
                     focused = false
@@ -235,13 +237,12 @@ struct NativeSearchBar: View {
         }
         form.sourceQuery = store.queryText
         form.sourceSort = store.feedSort
-        if isArchive, parsed.included.count == 1,
-           let reference = parsed.included.first, NativeProviderAPI.archiveCreatorRoute(reference) != nil {
+        if isArchive, let reference = parsed.included.first(where: { NativeProviderAPI.archiveCreatorRoute($0) != nil }) {
             if form.archiveCreatorReference != reference {
                 form.archiveCreatorReference = reference
                 form.archiveCreatorLabel = nil
             }
-            form.text = QueryParser.formatted(ParsedQuery(included: [], excluded: parsed.excluded))
+            form.text = QueryParser.formatted(ParsedQuery(included: parsed.included.filter { $0 != reference }, excluded: parsed.excluded))
         }
         if store.selectedProvider == .pornhub { form.pornhub = form.pornhub.normalized }
         if store.selectedProvider == .redgifs {
@@ -643,7 +644,15 @@ struct NativeSearchBar: View {
             }
             query = QueryParser.formatted(parsed)
         } else if isArchive, let reference = form.archiveCreatorReference {
-            query = QueryParser.formatted(ParsedQuery(included: [reference], excluded: QueryParser.parse(form.text).excluded))
+            let terms = QueryParser.parse(form.text)
+            query = QueryParser.formatted(ParsedQuery(included: [reference] + terms.included, excluded: terms.excluded))
+        } else if store.selectedProvider == .coomer && creatorsOnly {
+            var terms = QueryParser.parse(form.text)
+            if let first = terms.included.first, NativeProviderAPI.archiveCreatorRoute(first) == nil,
+               ArchiveCreator.explicitName(first) == nil, NativeProviderAPI.archiveVideoTerms(terms) == nil {
+                terms.included[0] = "artist:" + first
+            }
+            query = QueryParser.formatted(terms)
         } else {
             query = form.text.trimmingCharacters(in: .whitespacesAndNewlines)
         }

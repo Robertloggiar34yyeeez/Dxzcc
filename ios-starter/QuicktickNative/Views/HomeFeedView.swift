@@ -235,6 +235,39 @@ private struct HomeArtworkChip: View {
     }
 }
 
+
+struct HomeMediaRow: Identifiable {
+    let post: Post
+    let pages: [Post]
+    var id: String { post.stableID }
+
+    // Only combine visible results. Never reinsert a filtered attachment.
+    static func make(_ posts: [Post]) -> [HomeMediaRow] {
+        func group(_ post: Post) -> String? {
+            guard post.providerKey == .coomer || post.providerKey == .pawchive,
+                  ["image", "video"].contains(post.type) else { return nil }
+            return post.attachmentGroup
+        }
+        func ordinal(_ item: Post) -> Int {
+            Int(item.stableID.split(separator: ":").last ?? "") ?? 0
+        }
+        var albums: [String: [Post]] = [:]
+        for item in posts {
+            if let key = group(item) { albums[key, default: []].append(item) }
+        }
+        var emitted = Set<String>()
+        return posts.compactMap { item -> HomeMediaRow? in
+            guard let key = group(item), let siblings = albums[key], siblings.count > 1 else {
+                return HomeMediaRow(post: item, pages: [])
+            }
+            guard emitted.insert(key).inserted else { return nil }
+            let pages = siblings.sorted { ordinal($0) < ordinal($1) }
+            let cover = pages.first { $0.attachmentSummaries?.isEmpty == false || $0.hasMegaFolder == true }
+            return HomeMediaRow(post: cover ?? pages[0], pages: pages)
+        }
+    }
+}
+
 struct HomeFeedView: View {
     @EnvironmentObject private var store: AppStore
     @Binding var showSettings: Bool
@@ -486,14 +519,15 @@ struct HomeFeedView: View {
                 } else if store.posts.isEmpty && !store.isLoading && store.bootstrapped {
                     ContentUnavailableView("No posts yet", systemImage: "rectangle.stack", description: Text("Choose another source or adjust your search."))
                 }
-                ForEach(store.posts, id: \.stableID) { post in
-                    VStack(alignment: .leading, spacing: 8) {
+                ForEach(HomeMediaRow.make(store.posts)) { row in
+                    let post = row.post
+                    VStack(spacing: 8) {
                         if post.type == "source" {
                             Label(post.caption?.isEmpty == false ? (post.caption ?? "") : "Original post", systemImage: "doc.text")
                                 .font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding()
                         } else {
                         PostCardView(post: post, available: CGSize(width: max(1, min(AppTheme.feedWidth, viewport.size.width) - cardInset * 2), height: viewport.size.height),
-                                     onOpenFullImage: {
+                                     galleryPages: row.pages, onOpenFullImage: {
                             // Keep the cover alive even when a sort/refresh swaps
                             // out the post's LazyVStack card during presentation.
                             presentedFullImage = HomeFullImagePresentation(
@@ -1076,7 +1110,7 @@ struct HomeFeedView: View {
 
     private func maybeLoadMoreAfterUserScroll(visibleID: String) {
         guard store.activeTab == 0, store.lastError == nil,
-              store.posts.suffix(8).contains(where: { $0.stableID == visibleID }),
+              HomeMediaRow.make(store.posts).suffix(8).contains(where: { $0.id == visibleID }),
               HomePaginationPolicy.shouldLoad(
                   upwardDragSequence: visibleFrameCache.upwardDragSequence,
                   consumedSequence: visibleFrameCache.paginatedDragSequence,
