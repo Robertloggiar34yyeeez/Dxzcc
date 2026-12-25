@@ -37,3 +37,5 @@ tools/xtool-source/
 ios-starter/xtool/
 ios-starter/Config/xtool-Info.plist
 /ios-starter/MirageRuntime/Frameworks/sdcpp.xcframework/
+
+/ios-starter/MegaRuntime/Sources/MEGASDK/

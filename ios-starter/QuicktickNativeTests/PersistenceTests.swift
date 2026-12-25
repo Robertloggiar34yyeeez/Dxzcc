@@ -2,6 +2,55 @@ import XCTest
 @testable import QuicktickNative
 
 final class PersistenceTests: XCTestCase {
+    @MainActor func testImportAcceptsRealLocalVideoAndRejectsRenamedInvalidFile() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let fake = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: dir); try? FileManager.default.removeItem(at: fake) }
+        let manager = DownloadManager(resolver: MediaResolver(api: QuicktickAPIClient()), directory: dir)
+        try Data([1, 2, 3]).write(to: fake)
+        do {
+            try await manager.importLocalMedia(fake)
+            XCTFail("Invalid video must not become a completed download")
+        } catch { XCTAssertTrue(manager.records.isEmpty) }
+        let posts = try await UITestMediaFactory.shared.posts(sort: "recommended")
+        let fixture = try XCTUnwrap(posts.first(where: { $0.type == "video" }))
+        let url = try XCTUnwrap(URL(string: fixture.mediaUrl))
+        try await manager.importLocalMedia(url)
+        let record = try XCTUnwrap(manager.records.first)
+        XCTAssertEqual(record.state, .complete)
+        XCTAssertEqual(record.provider, "local")
+        XCTAssertEqual(record.offlinePost?.type, "video")
+        XCTAssertNotEqual(record.localMediaPath, url.path)
+        XCTAssertNotNil(record.exportURL)
+        for _ in 0..<100 {
+            if manager.records.first?.thumbnailLocalPath != nil { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let frame = try XCTUnwrap(manager.records.first?.thumbnailLocalPath)
+        XCTAssertTrue(URL(fileURLWithPath: frame).lastPathComponent.hasPrefix("first-frame-"))
+        XCTAssertTrue(try Data(contentsOf: URL(fileURLWithPath: frame)).starts(with: [0xff, 0xd8]))
+        let restored = DownloadManager(resolver: MediaResolver(api: QuicktickAPIClient()), directory: dir)
+        XCTAssertEqual(restored.records.first?.offlinePost?.stableID, record.key)
+        XCTAssertEqual(restored.records.first?.offlinePost?.previewUrl, URL(fileURLWithPath: frame).absoluteString)
+        XCTAssertEqual(MegaGalleryItem.kind(for: "GIF"), "gif")
+        XCTAssertEqual(MegaGalleryItem.kind(for: "wav"), "audio")
+        XCTAssertEqual(MegaGalleryItem.kind(for: "png"), "image")
+        XCTAssertNil(MegaGalleryItem.kind(for: "zip"))
+    }
+
+    func testDownloadedImageIgnoresOldPosterAndUsesOriginal() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+        try Data([1]).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var record = DownloadRecord(key: "image1", provider: "local", postID: "1", title: "Image",
+            tags: [], thumbnailRemoteURL: "", thumbnailLocalPath: "/old/thumbnail.jpg", localMediaPath: file.path,
+            kind: .file, state: .complete, progress: 1, createdAt: .now)
+        record.mediaType = "image"
+        let post = try XCTUnwrap(record.offlinePost)
+        XCTAssertEqual(post.previewUrl, post.mediaUrl)
+        XCTAssertEqual(post.thumbUrl, post.mediaUrl)
+    }
+
     func testVideoAudioMixPreservesPiPMuteAndRestoresVolume() {
         XCTAssertEqual(VideoAudioMix.feedScale(audioPlaying: true, floatingVideo: false, muteFeed: false), 0.25)
         XCTAssertEqual(VideoAudioMix.feedScale(audioPlaying: false, floatingVideo: false, muteFeed: false), 1)
@@ -76,6 +125,43 @@ final class PersistenceTests: XCTestCase {
         XCTAssertNil(offlineCover.audioAttachment(attachment))
         try FileManager.default.removeItem(at: audioFile)
         XCTAssertNil(OfflineAttachmentCatalog.posts(from: [imageRecord, audioRecord])[coverKey]?.attachmentSummaries)
+    }
+
+    func testMixedPostVideoAttachmentUsesExactFileOffline() throws {
+        let coverKey = "pawchive:fanbox:42:book:0"
+        let videoKey = "pawchive:fanbox:42:book:1"
+        let cover = Post(key: coverKey, id: "book", provider: "pawchive",
+            mediaUrl: "https://file.pawchive.pw/data/cover.jpg",
+            pageUrl: "https://pawchive.pw/fanbox/user/42/post/book", type: "image")
+        let attachment = PostAttachmentSummary(id: videoKey, name: "clip.mp4", kind: "video",
+            mediaURL: "https://file.pawchive.pw/data/clip.mp4")
+        var withPreview = cover
+        withPreview.attachmentSummaries = [attachment]
+        XCTAssertEqual(withPreview.primaryVideoAttachment?.stableID, videoKey)
+        XCTAssertEqual(withPreview.primaryVideoAttachment?.mediaUrl, attachment.mediaURL)
+        XCTAssertEqual(withPreview.primaryVideoAttachment?.type, "video")
+        let legacy = PostAttachmentSummary(id: videoKey, name: "clip.mp4", kind: "video")
+        XCTAssertEqual(cover.videoAttachment(legacy)?.stableID, videoKey)
+        XCTAssertNil(cover.videoAttachment(PostAttachmentSummary(id: videoKey, name: "clip.mp4",
+            kind: "video", mediaURL: "https://example.com/clip.mp4")))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let image = folder.appendingPathComponent("cover.jpg")
+        let movie = folder.appendingPathComponent("clip.mp4")
+        try Data([1]).write(to: image)
+        try Data([2]).write(to: movie)
+        func record(_ key: String, _ path: URL) -> DownloadRecord {
+            DownloadRecord(key: key, provider: "pawchive", postID: "book", title: path.lastPathComponent,
+                tags: [], thumbnailRemoteURL: "", localMediaPath: path.path, kind: .file,
+                state: .complete, progress: 1, createdAt: .now)
+        }
+        let records = [record(coverKey, image), record(videoKey, movie)]
+        let offline = try XCTUnwrap(OfflineAttachmentCatalog.posts(from: records)[coverKey])
+        XCTAssertEqual(offline.primaryVideoAttachment?.mediaUrl, movie.absoluteString)
+        XCTAssertEqual(offline.primaryVideoAttachment?.pageUrl, "")
+        try FileManager.default.removeItem(at: movie)
+        XCTAssertNil(OfflineAttachmentCatalog.posts(from: records)[coverKey]?.primaryVideoAttachment)
     }
 
     func testMangaDownloadCompletesOnlyWithAllLocalPages() async throws {

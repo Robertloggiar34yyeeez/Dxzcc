@@ -9,6 +9,12 @@ on:
     paths-ignore: ['.github/workflows/keep-three-builds.yml']
   pull_request:
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: Apple Silicon runner image (both include Xcode 26.3)
+        type: choice
+        options: [macos-15, macos-26]
+        default: macos-15
 concurrency:
   group: quicktick-ios-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
@@ -18,9 +24,10 @@ jobs:
   ios:
     # Mirage's native sdcpp XCFramework ships arm64 device/simulator slices.
     # The Intel runner cannot link its x86_64 simulator tests.
-    # Runs #939 and #940 never acquired a hosted macOS-15 ARM runner.
-    # Use the standard macOS 26 ARM image, with the same pinned Xcode below.
-    runs-on: macos-26
+    # Runs #952 and #953 ended before macOS 26 was provisioned.
+    # Try the other standard ARM image; manual retries can select macOS 26.
+    # Neither label guarantees hosted capacity.
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
@@ -30,6 +37,8 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           xcodebuild -version
+      - name: Prepare pinned MEGA SDK and dependency manifest
+        run: bash scripts/prepare-mega-sdk.sh
       - name: Validate app Swift syntax and Xcode project
         shell: bash
         run: |
@@ -194,7 +203,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p logs
-          DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for k,v in d["devices"].items() if "iOS" in k for x in v if "iPhone" in x["name"]))')
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for k in sorted((key for key in d["devices"] if ".iOS-26-" in key), key=lambda key: tuple(map(int,key.split(".iOS-")[1].split("-"))), reverse=True) for v in [d["devices"][k]] for x in v if "iPhone" in x["name"]))')
           echo "QUICKTICK_IPHONE=$DEVICE" >> "$GITHUB_ENV"
           echo "QUICKTICK_SIM_BUILD=$RUNNER_TEMP/quicktick-simulator-build" >> "$GITHUB_ENV"
           xcodebuild -project ios-starter/QuicktickNative.xcodeproj -scheme QuicktickNative \
@@ -202,7 +211,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/quicktick-simulator-build" \
             -clonedSourcePackagesDirPath "$QUICKTICK_SPM_DIR" -disableAutomaticPackageResolution \
             CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual \
-            'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -warn-long-expression-type-checking=250 -Xfrontend -warn-long-function-bodies=500' \
+            'OTHER_SWIFT_FLAGS=$(inherited) -Xcc -DHAVE_LIBUV -Xcc -DENABLE_CHAT -Xfrontend -warn-long-expression-type-checking=250 -Xfrontend -warn-long-function-bodies=500' \
             -parallel-testing-enabled NO build-for-testing 2>&1 | tee logs/xcodebuild-preflight.txt
       - name: Native unit tests gate
         shell: bash
@@ -257,7 +266,15 @@ jobs:
             fi
           fi
           boot_clean_iphone
-          run_iphone_tests QuicktickPreferencesTests xcodebuild-preferences-test -only-testing:QuicktickNativeUITests/NavigationTests/testPersonalPreferencesAndTabRefresh || failures=1
+          if ! run_iphone_tests QuicktickPreferencesTests xcodebuild-preferences-test -only-testing:QuicktickNativeUITests/NavigationTests/testPersonalPreferencesAndTabRefresh; then
+            if grep -q 'Timed out while acquiring background assertion' logs/xcodebuild-preferences-test.txt; then
+              echo '::warning::Simulator launch assertion timed out; retrying the full preferences test once'
+              boot_clean_iphone
+              run_iphone_tests QuicktickPreferencesRetryTests xcodebuild-preferences-retry-test -only-testing:QuicktickNativeUITests/NavigationTests/testPersonalPreferencesAndTabRefresh || failures=1
+            else
+              failures=1
+            fi
+          fi
           boot_clean_iphone
           run_iphone_tests QuicktickImmersiveTests xcodebuild-immersive-test -only-testing:QuicktickNativeUITests/NavigationTests/testImmersiveRailSnapsAndDoubleTapLikes || failures=1
           boot_clean_iphone
@@ -276,7 +293,7 @@ jobs:
         run: |
           set -euo pipefail
           xcrun simctl shutdown all || true
-          IPAD=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for k,v in d["devices"].items() if "iOS" in k for x in v if "iPad" in x["name"]))')
+          IPAD=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for k in sorted((key for key in d["devices"] if ".iOS-26-" in key), key=lambda key: tuple(map(int,key.split(".iOS-")[1].split("-"))), reverse=True) for v in [d["devices"][k]] for x in v if "iPad" in x["name"]))')
           xcrun simctl boot "$IPAD" || true
           xcrun simctl bootstatus "$IPAD" -b
           run_ipad_tests() {

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Local-only search for saved media. Every word must match somewhere in the
 /// title, provider, creator, tags or ID; underscores and case are normalized.
@@ -235,6 +236,9 @@ private struct DownloadContent: View {
     // the large scroll container redraws when its catalog actually changes.
     let manager: DownloadManager
     @State private var catalogRecords: [DownloadRecord] = []
+    @State private var importPicker = false
+    @State private var importInProgress = false
+    @State private var importNotice: String?
     var scrollToTopRevision = 0
     var onImmersiveChange: (Bool) -> Void = { _ in }
     @State private var immersive = false
@@ -290,14 +294,15 @@ private struct DownloadContent: View {
     private var exportURLs: [URL] {
         catalogRecords.filter { selectedKeys.contains($0.key) }.compactMap(\.exportURL)
     }
-    private func refreshCatalog(_ records: [DownloadRecord]) {
+    private func refreshCatalog(_ records: [DownloadRecord], force: Bool = false) {
         let next = records.map(DownloadSearchIdentity.init)
-        guard next != recordIdentity else { return }
+        guard force || next != recordIdentity else { return }
         recordIdentity = next
         catalogRecords = records
+        selectedKeys.formIntersection(Set(records.map(\.key)))
         downloadOrder.reconcile(records: records)
         let searchable = records.map { "\($0.key)|\($0.provider)|\($0.title)|\($0.tags.joined(separator: ","))" }
-        if searchable != searchableIdentity {
+        if force || searchable != searchableIdentity {
             searchableIdentity = searchable
             scheduleSearch(records: records)
         }
@@ -305,15 +310,24 @@ private struct DownloadContent: View {
         // decoded offline posts. Rebuild only when playable paths change.
         let playable = records.filter { $0.state == .complete }
             .map { "\($0.key)|\($0.localMediaPath ?? "")|\($0.thumbnailLocalPath ?? "")|\($0.mediaType ?? "")|\($0.offlineHLSVerified == true)|\($0.videoValidationVersion ?? 0)|\($0.mediaWidth ?? 0)|\($0.mediaHeight ?? 0)" }
-        guard playable != offlineMediaIdentity else { return }
+        guard force || playable != offlineMediaIdentity else { return }
         offlineMediaIdentity = playable
         recordRevision &+= 1
         let revision = recordRevision
         cacheTask?.cancel()
         cacheTask = Task { @MainActor in
-            let built = await Task.detached(priority: .utility) {
+            // Coalesce bursts of first-frame writes and cancel the actual
+            // file scan if another catalog revision supersedes this one.
+            if offlineCacheReady {
+                do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            let scan = Task.detached(priority: .utility) {
                 OfflineAttachmentCatalog.posts(from: records)
-            }.value
+            }
+            let built = await withTaskCancellationHandler {
+                await scan.value
+            } onCancel: { scan.cancel() }
             guard !Task.isCancelled, revision == recordRevision else { return }
             offlinePostCache = built
             offlineCacheReady = true
@@ -341,7 +355,19 @@ private struct DownloadContent: View {
         }
     }
     var body: some View {
-        ZStack {
+        VStack(spacing: 0) {
+            // Reserve real layout space above the scrolling content. This
+            // keeps the bulk actions separate from the floating navigation dock.
+            if selecting && !immersive {
+                selectionControls
+                    .frame(maxWidth: AppTheme.feedWidth)
+                    .padding(.horizontal, AppTheme.contentMargin)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity)
+                    .background(AppTheme.surface)
+                    .layoutPriority(1)
+            }
+            ZStack {
                 GeometryReader { geometry in
                 ScrollViewReader { scrollProxy in
                 ScrollView {
@@ -369,6 +395,19 @@ private struct DownloadContent: View {
                     .padding(.top, 2)
                     .padding(.horizontal, AppTheme.contentMargin)
                     .id("downloads-feed-top")
+                    Button { importPicker = true } label: {
+                        Label(importInProgress ? "Importing files…" : "Import files", systemImage: "square.and.arrow.down")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(importInProgress)
+                    .padding(.horizontal, AppTheme.contentMargin)
+                    .accessibilityIdentifier("downloads-import-files")
+                    if let importNotice {
+                        Text(importNotice).font(.caption).foregroundStyle(AppTheme.secondaryLabel)
+                            .padding(.horizontal, AppTheme.contentMargin)
+                    }
                     CollectionSearchField(text: $searchText, placeholder: "Search downloads",
                                           identifier: "downloads-search", isSearching: searching)
                         .padding(.horizontal, AppTheme.contentMargin)
@@ -402,7 +441,6 @@ private struct DownloadContent: View {
                         }
                     }
                     .padding(.horizontal, AppTheme.contentMargin)
-                    // Selection actions stay docked below while cards scroll.
                     if let error = manager.storageError {
                         Text(error).foregroundStyle(.orange)
                             .padding(.horizontal, AppTheme.contentMargin)
@@ -462,21 +500,12 @@ private struct DownloadContent: View {
                                   onClose: { immersive = false })
                     .transition(.move(edge: .trailing))
             }
-        }.scrollContentBackground(.hidden).background(ThemeBackdrop()).navigationTitle("Downloads")
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if selecting && !immersive {
-                    selectionControls
-                        .frame(maxWidth: AppTheme.feedWidth)
-                        .padding(.horizontal, AppTheme.contentMargin)
-                        .padding(.vertical, 9)
-                        .frame(maxWidth: .infinity)
-                        .background(AppTheme.dockChromeStyle)
-                        .overlay(alignment: .top) { Rectangle().fill(AppTheme.border).frame(height: 1) }
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
             }
+        }
+            .scrollContentBackground(.hidden).background(ThemeBackdrop()).navigationTitle("Downloads")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !selecting {
                     Button { rhythm = true } label: { Label("Rhythm", systemImage: "waveform.path") }
                         .disabled(localPosts.isEmpty)
                         .accessibilityIdentifier("downloads-rhythm")
@@ -534,12 +563,36 @@ private struct DownloadContent: View {
                         }
                     }
                         .disabled(!immersive && !localPosts.contains(where: \.isImmersiveMedia))
+                    }
                     Button(selecting ? "Done" : "Select") {
                         selecting.toggle()
                         if !selecting { selectedKeys.removeAll() }
                     }
-                    .disabled(filteredRecords.isEmpty)
+                    .disabled(!selecting && (filteredRecords.isEmpty || immersive))
                     .accessibilityIdentifier("downloads-select")
+                }
+            }
+            .fileImporter(isPresented: $importPicker, allowedContentTypes: [.movie, .audio, .image, .gif],
+                          allowsMultipleSelection: true) { result in
+                switch result {
+                case .success(let urls):
+                    guard !urls.isEmpty, !importInProgress else { return }
+                    importInProgress = true; importNotice = nil
+                    Task { @MainActor in
+                        var count = 0
+                        var failures = 0
+                        for url in urls.prefix(50) {
+                            do { try await manager.importLocalMedia(url); count += 1 }
+                            catch { failures += 1 }
+                        }
+                        importInProgress = false
+                        let skipped = max(0, urls.count - 50)
+                        importNotice = "\(count) imported" +
+                            (failures > 0 ? " · \(failures) unsupported or incomplete" : "") +
+                            (skipped > 0 ? " · \(skipped) not selected (50-file limit)" : "")
+                        if count > 0 { selectedProviderID = nil; searchText = "" }
+                    }
+                case .failure: importNotice = "The selected files could not be opened."
                 }
             }
             .fullScreenCover(isPresented: $rhythm) { RhythmSessionView(posts: localPosts, offline: true) }
@@ -550,9 +603,10 @@ private struct DownloadContent: View {
                     selectedKeys.removeAll()
                     selecting = false
                 }
+                Button("Cancel", role: .cancel) {}
             } message: { Text("The saved files will be removed from this device. This cannot be undone.") }
             .onAppear {
-                refreshCatalog(manager.records)
+                refreshCatalog(manager.records, force: true)
                 onImmersiveChange(immersive)
             }
             .onReceive(manager.catalogDidChange) { refreshCatalog(manager.records) }
@@ -563,6 +617,9 @@ private struct DownloadContent: View {
             .onChange(of: searchText) { _, _ in
                 selectedKeys.removeAll()
                 scheduleSearch(records: manager.records)
+            }
+            .onChange(of: selectedProviderID) { _, _ in
+                selectedKeys.removeAll()
             }
             .onDisappear {
                 searchTask?.cancel(); cacheTask?.cancel()
@@ -575,36 +632,57 @@ private struct DownloadContent: View {
                 Text("\(selectedKeys.count) selected")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                Button(selectedKeys.count == filteredRecords.count ? "Clear" : "Select all") {
-                    selectedKeys = selectedKeys.count == filteredRecords.count
-                        ? [] : Set(filteredRecords.map(\.key))
+                let visibleKeys = Set(filteredRecords.map(\.key))
+                let allVisibleSelected = !visibleKeys.isEmpty && visibleKeys.isSubset(of: selectedKeys)
+                Button(allVisibleSelected ? "Clear" : "Select all") {
+                    selectedKeys = allVisibleSelected ? [] : visibleKeys
                 }
+                .disabled(visibleKeys.isEmpty)
                 .font(.caption.weight(.semibold))
             }
-            HStack(spacing: 10) {
-                if !exportURLs.isEmpty {
-                    Button { DownloadExporter.share(exportURLs) } label: {
-                        Label("Export \(exportURLs.count)", systemImage: "square.and.arrow.up")
-                            .frame(maxWidth: .infinity, minHeight: 40)
-                    }
-                    .accessibilityIdentifier("downloads-export-selected")
+            // Keep both actions present even when there is nothing exportable.
+            // At accessibility sizes, allow the labels to fit on separate rows.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    selectionShareButton
+                    selectionDeleteButton
                 }
-                Button { confirmDelete = true } label: {
-                    Label("Delete", systemImage: "trash")
-                        .frame(maxWidth: .infinity, minHeight: 40)
+                VStack(spacing: 6) {
+                    selectionShareButton
+                    selectionDeleteButton
                 }
-                .disabled(selectedKeys.isEmpty)
-                .foregroundStyle(.orange)
-                .accessibilityIdentifier("downloads-delete-selected")
             }
             .font(.subheadline.weight(.semibold))
             .buttonStyle(.bordered)
         }
-        .padding(14)
+        .padding(.horizontal, 12).padding(.vertical, 6)
         .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(AppTheme.border))
         .accessibilityIdentifier("downloads-selection-controls")
     }
+    private var selectionShareButton: some View {
+        Button { DownloadExporter.share(exportURLs) } label: {
+            Label("Share", systemImage: "square.and.arrow.up")
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .disabled(exportURLs.isEmpty)
+        .accessibilityIdentifier("downloads-export-selected")
+        .accessibilityHint(exportURLs.isEmpty ? "No selected files can be exported" : "Share selected files")
+    }
+
+    private var selectionDeleteButton: some View {
+        Button(role: .destructive) { confirmDelete = true } label: {
+            Label("Delete", systemImage: "trash")
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .disabled(selectedKeys.isEmpty)
+        .accessibilityIdentifier("downloads-delete-selected")
+    }
+
     private func selectionOverlay(for record: DownloadRecord) -> some View {
         Button { toggleSelection(record.key) } label: {
             RoundedRectangle(cornerRadius: 19).fill(.black.opacity(0.001))
@@ -788,6 +866,7 @@ private struct DownloadTransferRow: View {
 /// The parent can refresh status labels without recreating decoded images,
 /// video surfaces, context menus, and SwiftUI playback observers in each card.
 private struct DownloadCachedCardRow: View, Equatable {
+    @State private var confirmingRemoval = false
     @EnvironmentObject private var store: AppStore
     let record: DownloadRecord
     let offlinePost: Post?
@@ -817,23 +896,33 @@ private struct DownloadCachedCardRow: View, Equatable {
                         }
                     }
                     Spacer()
-                    if !selecting, let url = record.exportURL {
-                        Button { DownloadExporter.share([url]) } label: {
-                            Label("Export", systemImage: "square.and.arrow.up")
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 13).padding(.vertical, 9)
-                                .background(AppTheme.elevatedSurface, in: Capsule())
-                                .overlay(Capsule().stroke(AppTheme.border))
+                    if !selecting {
+                        if let url = record.exportURL {
+                            Button { DownloadExporter.share([url]) } label: {
+                                Image(systemName: "square.and.arrow.up").frame(width: 48, height: 48)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("Share download")
+                            .accessibilityIdentifier("export-download-\(record.key)")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("export-download-\(record.key)")
+                        Button(role: .destructive) { confirmingRemoval = true } label: {
+                            Image(systemName: "trash").frame(width: 48, height: 48)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Delete download")
+                        .accessibilityIdentifier("delete-download-\(record.key)")
+                        .confirmationDialog("Delete this download?", isPresented: $confirmingRemoval,
+                                            titleVisibility: .visible) {
+                            Button("Delete", role: .destructive) { manager.delete(record) }
+                            Button("Cancel", role: .cancel) {}
+                        } message: { Text(record.title) }
                     }
                 }
                 .padding(.horizontal, AppTheme.contentMargin)
-                PostCardView(post: post, available: available, playbackTab: 3, offline: true,
-                             onDelete: { manager.delete(record) })
+                PostCardView(post: post, available: available, playbackTab: 3, offline: true)
                     .frame(maxWidth: .infinity)
                     .overlay { if selecting { selectionOverlay } }
+                    .onAppear { if post.type == "video" { manager.requestFirstFrame(record) } }
                 if !selecting, let attachments = post.attachmentSummaries, !attachments.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Label("Saved audio attachments", systemImage: "paperclip")

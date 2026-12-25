@@ -15,7 +15,8 @@ struct VisualRefreshProgress: Equatable, Sendable {
 /// from filling the ranker's first 384 slots before broad discovery is seen.
 /// Keep both streams in their original provider order for stable pagination.
 enum CandidatePoolMix {
-    static func graceMilliseconds(unique: Int, immersive: Bool) -> Int {
+    static func graceMilliseconds(unique: Int, immersive: Bool, awaitingFocused: Bool = false) -> Int {
+        if awaitingFocused { return 1_400 }
         if unique < 3 { return 720 }
         if immersive { return unique < 10 ? 180 : 80 }
         return unique < 10 ? 420 : 260
@@ -55,38 +56,20 @@ final class AppStore: ObservableObject {
             do { try localStorage.saveSelectedProvider(selectedProvider) }
             catch { storageWarning = "Could not save the selected source: \(error.localizedDescription)" }
             savedFeeds.removeAll()
-            // Home category chips are scoped to one provider. Never carry a
-            // category route into another provider's keyword search.
-            let previousQuery = QueryParser.parse(queryText)
-            // Do not carry another source's tag vocabulary or niche route
-            // into a newly selected catalog. Global exclusions stay intact.
-            if selectedProvider == .hanime && !previousQuery.included.isEmpty {
-                queryText = QueryParser.formatted(ParsedQuery(included: [], excluded: previousQuery.excluded))
-                return
-            }
-            let retainedTerms = previousQuery.included.filter {
-                !ProviderSearchCategories.valid($0, provider: oldValue) &&
-                    !(oldValue == .redgifs && $0.hasPrefix("niche:"))
-            }
-            if retainedTerms.count != previousQuery.included.count {
-                queryText = QueryParser.formatted(ParsedQuery(included: retainedTerms,
-                                                              excluded: previousQuery.excluded))
-                return // queryText's didSet invalidates this feed once.
-            }
-            // Creator references are scoped to one archive's service/user
-            // index. Carrying them into a different provider silently builds
-            // invalid routes and can surface as HTTP 404 on a tab switch.
-            if QueryParser.parse(queryText).included.contains(where: {
-                NativeProviderAPI.archiveCreatorRoute($0) != nil
-            }) {
-                queryText = ""
-                return // queryText's didSet invalidates this feed once.
-            }
-            // An opaque Pornhub filter token must never become part of a
-            // Rule34 tag query or another provider's keyword search.
-            if selectedProvider != .rule34 || oldValue == .pornhub {
-                let plainQuery = SearchFilters.split(queryText).tags
-                if plainQuery != queryText { queryText = plainQuery; return }
+            // Curated recommendation topics and archive creator references
+            // belong to their provider; neither may switch off a new FYP.
+            // A manually entered Rule34 search can still be browsed on other
+            // sources as plain keywords, after stripping Rule34-only filters.
+            let hadTopic = selectedTopicTerm != nil
+            selectedTopicTerm = nil
+            searchDrafts.removeAll()
+            if !queryText.isEmpty {
+                let containsArchiveIdentity = QueryParser.parse(queryText).included.contains {
+                    NativeProviderAPI.archiveCreatorRoute($0) != nil
+                }
+                let plain = oldValue == .rule34 && !hadTopic && !containsArchiveIdentity && selectedProvider != .hanime
+                    ? SearchFilters.split(queryText).tags : ""
+                if plain != queryText { queryText = plain; return }
             }
             invalidateFeed()
         }
@@ -262,7 +245,7 @@ final class AppStore: ObservableObject {
         visualScanStatus = "MobileCLIP installed · refreshing real-life visual preferences when idle"
         if visualAnalysisEnabled { scheduleIdleIntelligence() }
     }
-    let visual = VisualAnalysisService()
+    let visual: VisualAnalysisService
     @Published private(set) var visualScanStatus: String?
     @Published private(set) var manualVisualProgress: VisualRefreshProgress?
     var isManualVisualScanRunning: Bool { manualVisualProgress?.running == true }
@@ -308,7 +291,9 @@ final class AppStore: ObservableObject {
     lazy var downloads = DownloadManager(resolver: resolver)
     lazy var sync = QuicktickSyncService(api: api)
 
-    init(api: QuicktickAPIClient = QuicktickAPIClient(), localStorage: LocalStateStore = LocalStateStore()) {
+    init(api: QuicktickAPIClient = QuicktickAPIClient(), localStorage: LocalStateStore = LocalStateStore(),
+         visualDirectory: URL? = nil) {
+        self.visual = VisualAnalysisService(directory: visualDirectory)
         self.localStorage = localStorage
         self.feedPreviewPersistence = FeedPreviewPersistence(directory: localStorage.url.deletingLastPathComponent())
         self.api = api
@@ -692,6 +677,7 @@ final class AppStore: ObservableObject {
             var hanimeSafeCatalog: [Post] = []
             var nhentaiDiscovery: [Post] = []
             var epornerDiscovery: [Post] = []
+            var rule34Discovery: [Post] = []
             // Skip consumed/filtered pages; never reinsert them just to fill a batch.
             var broaden = false
             // Keep an interactive refresh bounded; users can explicitly load
@@ -737,6 +723,9 @@ final class AppStore: ObservableObject {
                     // previously offered (but never watched) videos.
                     epornerDiscovery.append(contentsOf: incoming.prefix(120 - epornerDiscovery.count))
                 }
+                if personalized, provider == .rule34, rule34Discovery.count < 120 {
+                    rule34Discovery.append(contentsOf: incoming.prefix(120 - rule34Discovery.count))
+                }
                 let visibleBeforeNovelty = incoming
                 if personalized { incoming = await recommendations.unseenRecommendations(incoming) }
                 // An explicitly selected niche is a browse filter, not an FYP
@@ -771,7 +760,7 @@ final class AppStore: ObservableObject {
                     let ranked = await recommendations.rankFast(incoming, taste: tasteChoice(for: provider),
                         recent: recentProviderPosts, visualScores: cachedAppearance,
                         strict: provider != .erome && provider != .redgifs && provider != .hanime &&
-                            (!topicPersonalized || (favorites.count >= 5 &&
+                            (!topicPersonalized || (favorites.values.lazy.filter { $0.providerKey == provider }.count >= 5 &&
                                 provider != .hhaven && provider != .nhentai)))
                     if provider == .redgifs {
                         let nicheTaste = RedgifsNicheAffinity(liked: Array(favorites.values),
@@ -841,11 +830,12 @@ final class AppStore: ObservableObject {
                         visualScores: visualEvidence, strict: false)).prefix(12))
                 }
             }
-            if immediate.isEmpty, personalized, provider == .eporner, !epornerDiscovery.isEmpty {
+            if immediate.isEmpty, personalized, (provider == .eporner || provider == .rule34) {
+                let recoveryPool = provider == .rule34 ? rule34Discovery : epornerDiscovery
                 // Recover a useful Home page when the API repeats already
                 // offered catalog entries. Still exclude actual impressions,
                 // Favorites, hard dislikes and explicit interest mismatches.
-                let eligible = feedExclusions.filter(epornerDiscovery,
+                let eligible = feedExclusions.filter(recoveryPool,
                     favorites: Array(favorites.values), recommended: true,
                     favoriteIDs: favoriteExclusionIDs)
                 if !eligible.isEmpty {
@@ -982,11 +972,19 @@ final class AppStore: ObservableObject {
             let ranked: [Post]
             if personalizedPage {
                 let cachedAppearance = await visual.scores(candidates)
-                let strict = await recommendations.rankFast(candidates, taste: tasteChoice(for: provider),
+                var strict = await recommendations.rankFast(candidates, taste: tasteChoice(for: provider),
                     recent: Array(posts.suffix(10)), visualScores: cachedAppearance,
                     strict: provider != .erome && provider != .redgifs && provider != .hanime &&
-                        (!topicPersonalized || (favorites.count >= 5 &&
+                        (!topicPersonalized || (favorites.values.lazy.filter { $0.providerKey == provider }.count >= 5 &&
                             provider != .hhaven && provider != .nhentai)))
+                if strict.isEmpty, provider == .rule34, candidateContext != nil {
+                    let recovery = feedExclusions.filter(visibleBeforeNovelty,
+                        favorites: Array(favorites.values), existing: posts, recommended: true,
+                        favoriteIDs: favoriteExclusionIDs)
+                    let recoveryVisual = await visual.scores(recovery)
+                    strict = await recommendations.rankFast(recovery, taste: tasteChoice(for: provider),
+                        recent: Array(posts.suffix(10)), visualScores: recoveryVisual, strict: true)
+                }
                 if strict.isEmpty && directCatalog {
                     ranked = await recommendations.rankFast(candidates, taste: tasteChoice(for: provider),
                         recent: Array(posts.suffix(10)), visualScores: cachedAppearance, strict: false)
@@ -1036,7 +1034,7 @@ final class AppStore: ObservableObject {
         let taste = tasteChoice(for: provider)
         let exclusions = self.exclusions + parsed.excluded
         let first = await recommendations.candidateRequest(
-            context: context, provider: provider, taste: taste, excluded: exclusions)
+            context: context, provider: provider, taste: taste, excluded: exclusions, companionLane: true)
         // Every batch includes a broad discovery lane. Previously two focused
         // calls could both fetch the same character, leaving the ranker no
         // alternative subjects to choose from, no matter how strong its
@@ -1147,7 +1145,7 @@ final class AppStore: ObservableObject {
         // Immersive's second lane supplies the next distinct clip. Scheduling
         // it as background utility work often loses the grace race while
         // 100 duplicate fixture/source rows parse on the primary lane.
-        let secondaryFlight = Task(priority: (mediaOnly || consecutive) ? .userInitiated : .utility) {
+        let secondaryFlight = Task(priority: .userInitiated) {
             let response = try? await client.posts(provider: provider, query: secondaryQuery,
                                                    page: secondaryPageNumber, sort: secondarySort, immersive: mediaOnly)
             emitter.yield(.second(response))
@@ -1175,11 +1173,16 @@ final class AppStore: ObservableObject {
                 // Shared cursor pages must finish together (within normal
                 // request timeouts). The host rate gate alone can exceed the
                 // fast grace interval, even when both responses are healthy.
-                if !consecutive && available > 0 && deadline == nil {
+                // Eporner can require two rate-gated quality requests per
+                // lane. A sparse fixture or catalog must not cancel the other
+                // query before the host gate lets it reach the server.
+                let needsBoth = consecutive || (provider == .eporner && unique < 3)
+                if !needsBoth && available > 0 && deadline == nil {
                     // Huge archive/booru pages can consist of repeated IDs.
                     // Their raw row count is not a useful measure of whether
                     // the first response contains enough to scroll through.
-                    let grace = CandidatePoolMix.graceMilliseconds(unique: unique, immersive: mediaOnly)
+                    let grace = CandidatePoolMix.graceMilliseconds(unique: unique, immersive: mediaOnly,
+                        awaitingFocused: provider == .rule34 && first.focused && primary == nil)
                     deadline = Task {
                         do { try await Task.sleep(for: .milliseconds(grace)) } catch { return }
                         emitter.yield(.graceExpired)
@@ -1316,6 +1319,7 @@ final class AppStore: ObservableObject {
     }
 
     func less(_ post: Post) {
+        wrappedViews.removeAll { $0.stableID == post.stableID }
         // Immediate removal and feedback: no pixel inference on the feed path.
         feedExclusions.viewed(post)
         posts.removeAll { $0.stableID == post.stableID }
@@ -1326,7 +1330,18 @@ final class AppStore: ObservableObject {
         downloads.download(post)
     }
 
+    // Session-only. Never persist passive browsing in the likes database.
+    private(set) var wrappedViews: [Post] = []
+
+    func rememberWrappedView(_ post: Post) {
+        guard !post.previewImageURLs.isEmpty, wrappedViews.first?.stableID != post.stableID else { return }
+        wrappedViews.removeAll { $0.stableID == post.stableID }
+        wrappedViews.insert(post, at: 0)
+        if wrappedViews.count > 80 { wrappedViews.removeLast() }
+    }
+
     func recordImpression(_ post: Post) {
+        rememberWrappedView(post)
         if activeTab == 1 { protectedImmersiveIDs.insert(post.stableID) }
         guard !feedExclusions.hasViewed(post.stableID) else { return }
         feedExclusions.viewed(post)
@@ -1448,6 +1463,7 @@ final class AppStore: ObservableObject {
     }
 
     func resetRecommendations() async {
+        wrappedViews.removeAll()
         cancelManualVisualRefresh()
         stopActiveLearning()
         idleTask?.cancel(); feedExclusions.restore([]); visualScores = [:]; candidateCursors = [:]

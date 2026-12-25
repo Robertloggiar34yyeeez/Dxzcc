@@ -29,6 +29,8 @@ struct DownloadRecord: Codable, Identifiable, Hashable, Sendable {
     /// Retain the canonical provider post URL for signed-media retries.
     /// Older saved catalogs decode this optional field as nil.
     var pageURL: String?
+    /// Association with the originating post, without the cloud share link/key.
+    var linkedPostKey: String?
     /// Only set after a successful HLS task and explicit offline-cache validation.
     var offlineHLSVerified: Bool?
     var offlineHLSValidationVersion: Int?
@@ -101,10 +103,16 @@ struct DownloadRecord: Codable, Identifiable, Hashable, Sendable {
             default: return nil
             }
         }
-        let thumbnail = thumbnailLocalPath.map { URL(fileURLWithPath: $0).absoluteString } ?? ""
+        // Never prefer stale provider art over the image we saved.
+        let artwork = thumbnailLocalPath.map { URL(fileURLWithPath: $0).absoluteString } ?? ""
+        let thumbnail = type == "image" || type == "gif" ? media.absoluteString : artwork
         var post = Post(key: key, id: postID, provider: provider, tags: tags, mediaUrl: media.absoluteString,
                         previewUrl: type == "image" ? media.absoluteString : thumbnail, thumbUrl: thumbnail, type: type)
         post.caption = title
+        if linkedPostKey != nil, let pageURL {
+            post.hasMegaFolder = true
+            post.pageUrl = pageURL
+        }
         post.width = mediaWidth
         post.height = mediaHeight
         return post
@@ -117,21 +125,25 @@ struct DownloadRecord: Codable, Identifiable, Hashable, Sendable {
 enum OfflineAttachmentCatalog {
     static func posts(from records: [DownloadRecord]) -> [String: Post] {
         var posts: [String: Post] = [:]
-        var audio: [String: [PostAttachmentSummary]] = [:]
+        var playable: [String: [PostAttachmentSummary]] = [:]
         for record in records {
+            guard !Task.isCancelled else { return [:] }
             guard let post = record.offlinePost else { continue }
             posts[record.key] = post
-            if post.isAudio, let group = post.attachmentGroup {
+            if ["audio", "video"].contains(post.type.lowercased()), let group = post.attachmentGroup {
                 let filename = record.remoteURL.flatMap { URL(string: $0)?.lastPathComponent }
-                audio[group, default: []].append(PostAttachmentSummary(id: post.stableID,
+                playable[group, default: []].append(PostAttachmentSummary(id: post.stableID,
                     name: filename.flatMap { $0.isEmpty ? nil : $0 } ?? record.title,
-                    kind: "audio", mediaURL: post.mediaUrl))
+                    kind: post.type.lowercased(), mediaURL: post.mediaUrl))
             }
         }
         for key in Array(posts.keys) {
+            guard !Task.isCancelled else { return [:] }
             guard var post = posts[key], !post.isAudio, let group = post.attachmentGroup,
-                  let siblings = audio[group], !siblings.isEmpty else { continue }
-            post.attachmentSummaries = siblings.sorted { $0.id < $1.id }
+                  let siblings = playable[group], !siblings.isEmpty else { continue }
+            let attachments = siblings.filter { $0.id != post.stableID &&
+                (post.type.lowercased() == "image" || $0.kind == "audio") }
+            if !attachments.isEmpty { post.attachmentSummaries = attachments.sorted { $0.id < $1.id } }
             posts[key] = post
         }
         return posts

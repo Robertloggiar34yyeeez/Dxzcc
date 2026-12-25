@@ -325,8 +325,11 @@ final class NavigationTests: XCTestCase {
         let app = XCUIApplication(); app.launchArguments = ["--ui-testing"]; app.launch()
         app.buttons["home-search-button"].tap()
         let fields = app.textFields.matching(identifier: "feed-search-input")
+        XCTAssertTrue(fields.firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(fields.count, 1)
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        // Simulator hardware-keyboard state can hide the software keyboard.
+        // Explicitly focus the field, then verify actual typed input below.
+        if !app.keyboards.firstMatch.waitForExistence(timeout: 3) { fields.firstMatch.tap() }
         // A fresh simulator can show the system QuickPath introduction over
         // the keyboard. Dismiss the observed prompt before sending input.
         let keyboardIntroduction = app.buttons["Continue"]
@@ -353,6 +356,54 @@ final class NavigationTests: XCTestCase {
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: fields.firstMatch)
         waitForExpectations(timeout: 10)
     }
+    @MainActor func testDownloadSelectionActionsStayAboveDock() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--ui-testing-download-images"]
+        app.launch()
+        let tab = app.buttons["tab-Downloads"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 12))
+        tab.tap()
+        let select = app.buttons["downloads-select"]
+        XCTAssertTrue(select.waitForExistence(timeout: 10))
+        let share = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "export-download-")).firstMatch
+        let delete = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "delete-download-")).firstMatch
+        for _ in 0..<5 {
+            if share.isHittable && delete.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(share.isHittable)
+        XCTAssertTrue(delete.isHittable)
+        select.tap()
+        let all = app.buttons["Select all"].firstMatch
+        XCTAssertTrue(all.waitForExistence(timeout: 5))
+        all.tap()
+        let bulkShare = app.buttons["downloads-export-selected"]
+        let bulkDelete = app.buttons["downloads-delete-selected"]
+        for button in [bulkShare, bulkDelete] {
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+        }
+        let scroll = app.scrollViews.firstMatch
+        XCTAssertTrue(scroll.exists)
+        for _ in 0..<3 { scroll.swipeUp() }
+        for button in [bulkShare, bulkDelete] {
+            XCTAssertTrue(button.isHittable)
+            XCTAssertTrue(button.isEnabled)
+            XCTAssertGreaterThanOrEqual(button.frame.minX, app.frame.minX)
+            XCTAssertLessThanOrEqual(button.frame.maxX, app.frame.maxX)
+            XCTAssertLessThan(button.frame.maxY, tab.frame.minY)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+        }
+        bulkDelete.tap()
+        let cancel = app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.tap()
+        XCTAssertTrue(bulkShare.isHittable)
+        bulkShare.tap()
+        XCTAssertTrue(app.buttons["Copy"].waitForExistence(timeout: 10) ||
+                      app.buttons["Save to Files"].exists ||
+                      app.otherElements["ActivityListView"].exists)
+    }
+
     @MainActor func testDownloadedImagesUseNormalFeedAndCloseFullComic() {
         let app = XCUIApplication(); app.launchArguments = ["--ui-testing", "--ui-testing-download-images"]; app.launch()
         let homeCard = app.otherElements["post-media-test:video"]
@@ -409,6 +460,10 @@ final class NavigationTests: XCTestCase {
         app.launch()
         let surface = app.buttons["fullscreen-test:video"]
         XCTAssertTrue(surface.waitForExistence(timeout: 12))
+        let actualFrame = app.otherElements["video-frame"].firstMatch
+        XCTAssertTrue(actualFrame.waitForExistence(timeout: 12))
+        expectation(for: NSPredicate(format: "value == %@", "Ready"), evaluatedWith: actualFrame)
+        waitForExpectations(timeout: 12)
         surface.tap()
         let close = app.buttons["Close full screen video"]
         XCTAssertTrue(close.waitForExistence(timeout: 12))
@@ -465,6 +520,47 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Characters"].exists)
         XCTAssertTrue(app.staticTexts["Artists"].exists)
         XCTAssertTrue(app.staticTexts["Attributes"].exists)
+    }
+
+    @MainActor func testAttachmentPreviewPlaysInCardBeforeFullscreen() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--ui-testing-preview-video", "-quicktick-video-autoplay-v1", "YES"]
+        app.launch()
+        let cardID = "pawchive:fanbox:fixture:preview:0"
+        // No tap: the visible cover must play its exact attached video.
+        let inline = app.buttons["inline-play-" + cardID]
+        XCTAssertTrue(inline.waitForExistence(timeout: 12))
+        let actualFrame = app.otherElements["video-frame"].firstMatch
+        XCTAssertTrue(actualFrame.waitForExistence(timeout: 12))
+        expectation(for: NSPredicate(format: "value == %@", "Ready"), evaluatedWith: actualFrame)
+        waitForExpectations(timeout: 12)
+        expectation(for: NSPredicate(format: "value == %@", "Playing"), evaluatedWith: inline)
+        waitForExpectations(timeout: 15)
+        let close = app.buttons["Close full screen video"]
+        XCTAssertFalse(close.exists, "Autoplay must stay inside the feed card")
+        XCTAssertGreaterThan(actualFrame.frame.height, 0)
+        // Portrait cover metadata must not constrain the landscape clip.
+        XCTAssertEqual(actualFrame.frame.width / max(1, actualFrame.frame.height), 16.0 / 9.0, accuracy: 0.15)
+        app.buttons["fullscreen-" + cardID].tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 12), "A tap expands the playing video")
+        close.tap()
+        XCTAssertTrue(inline.waitForExistence(timeout: 10))
+    }
+
+    @MainActor func testAttachmentPreviewRespectsDisabledAutoplay() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--ui-testing-preview-video", "-quicktick-video-autoplay-v1", "NO"]
+        app.launch()
+        let cardID = "pawchive:fanbox:fixture:preview:0"
+        let play = app.buttons["preview-video-" + cardID]
+        XCTAssertTrue(play.waitForExistence(timeout: 12))
+        XCTAssertFalse(app.otherElements["video-frame"].exists)
+        play.tap()
+        let inline = app.buttons["inline-play-" + cardID]
+        XCTAssertTrue(inline.waitForExistence(timeout: 12))
+        expectation(for: NSPredicate(format: "value == %@", "Playing"), evaluatedWith: inline)
+        waitForExpectations(timeout: 15)
+        XCTAssertFalse(app.buttons["Close full screen video"].exists)
     }
 
     @MainActor func testHomeInlinePlaybackAndComicClose() {

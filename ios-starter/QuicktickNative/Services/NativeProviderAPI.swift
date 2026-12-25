@@ -195,6 +195,34 @@ private actor WebmasterRouteHealth {
     }
 }
 
+/// Share URLs include private link fragments. Keep them out of Post,
+/// logs and persistence. A stale entry is never reused on explicit retry.
+final class RecentMegaLinks: @unchecked Sendable {
+    static let shared = RecentMegaLinks()
+    private let lock = NSLock()
+    private var entries: [String: (links: [MegaShareLink], expires: Date)] = [:]
+
+    func remember(_ links: [MegaShareLink], group: String, now: Date = .now) {
+        guard !links.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        entries = entries.filter { $0.value.expires > now }
+        if entries.count >= 64, entries[group] == nil,
+           let oldest = entries.min(by: { $0.value.expires < $1.value.expires })?.key {
+            entries.removeValue(forKey: oldest)
+        }
+        entries[group] = (links, now.addingTimeInterval(120))
+    }
+
+    func take(_ group: String?, now: Date = .now) -> [MegaShareLink]? {
+        guard let group else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries.removeValue(forKey: group), entry.expires > now else { return nil }
+        return entry.links
+    }
+}
+
 enum NativeProviderAPI {
     static let userAgent = "QuickTickNative/1.0"
     // nHentai requests specifically ask clients for an identifying UA; keep
@@ -795,25 +823,25 @@ enum NativeProviderAPI {
     /// stream. This uses the same guest transport as the official web player,
     /// and never treats 403/verification HTML as an authorized stream.
     static func hanimeHLSResolve(session: URLSession, post: Post,
-                                 variant: Int = 0) async throws -> ResolvedMedia {
+                                 variant: Int = 0, forDownload: Bool = false) async throws -> ResolvedMedia {
         guard post.id.count <= 160,
               post.id.range(of: #"^[a-z0-9]+(?:-[a-z0-9]+)*$"#, options: .regularExpression) != nil else {
             throw APIError.invalidResponse
         }
         do {
-            return try await hanimeHLSHandshake(session: session, slug: post.id, variant: variant)
+            return try await hanimeHLSHandshake(session: session, slug: post.id, variant: variant, forDownload: forDownload)
         } catch APIError.providerStatus(.hanime, 403) {
             throw APIError.server(HanimeGeneratedAPI.nativeAccessDeniedMessage)
         } catch APIError.server(let message) where message.contains("HLS playlist") {
             // Signed HLS paths can expire between the handshake and the first
             // request. Retry the legitimate first-party handshake once before
             // surfacing an unavailable stream to native playback.
-            return try await hanimeHLSHandshake(session: session, slug: post.id, variant: variant)
+            return try await hanimeHLSHandshake(session: session, slug: post.id, variant: variant, forDownload: forDownload)
         }
     }
 
     private static func hanimeHLSHandshake(session: URLSession, slug: String,
-                                           variant: Int = 0) async throws -> ResolvedMedia {
+                                           variant: Int = 0, forDownload: Bool = false) async throws -> ResolvedMedia {
         let time = Int(Date().timeIntervalSince1970)
         let timestamp = String(time)
         let signature = SHA256.hash(data: Data(
@@ -879,10 +907,24 @@ enum NativeProviderAPI {
         // After a genuine AVPlayer failure, request a fresh handshake and
         // step down through the advertised variants without probing/using up
         // the playlist URL. Normal first playback still picks best quality.
-        let selected = playable[min(max(0, variant), playable.count - 1)]
+        let selected = try hanimeSource(playable, variant: variant, forDownload: forDownload)
         let extensionName = selected.pathExtension.lowercased()
         return ResolvedMedia(mediaUrl: selected.absoluteString,
                              type: ["mp4", "m4v"].contains(extensionName) ? "video" : "hls")
+    }
+
+    // Resolution order for watching stays quality-first. For offline use
+    // prefer an actual file when the provider advertises one alongside HLS.
+    static func hanimeSource(_ urls: [URL], variant: Int, forDownload: Bool) throws -> URL {
+        var seen = Set<URL>()
+        let choices = urls.filter { HanimeGeneratedAPI.permittedStreamURL($0) && seen.insert($0).inserted }
+        guard !choices.isEmpty else { throw APIError.invalidResponse }
+        var ranked = choices
+        if forDownload, let index = ranked.firstIndex(where: { ["mp4", "m4v"].contains($0.pathExtension.lowercased()) }) {
+            let file = ranked.remove(at: index)
+            ranked.insert(file, at: 0)
+        }
+        return ranked[min(max(0, variant), ranked.count - 1)]
     }
 
     /// Prefer native AVPlayer for catalog entries that legitimately include a
@@ -2526,23 +2568,7 @@ extension NativeProviderAPI {
             do {
                 let bytes = try await data(session: session, url: url(origin(provider).absoluteString + suffix),
                     provider: provider, headers: archiveAcceptHeaders, maxBytes: 32 * 1024 * 1024)
-                let json = try JSONSerialization.jsonObject(with: bytes)
-                let entries: [[String: Any]]
-                if let list = json as? [[String: Any]] { entries = list }
-                else { entries = rows((json as? [String: Any])?["creators"]) }
-                guard !entries.isEmpty else { throw APIError.invalidResponse }
-                let creators = entries.compactMap { entry -> ArchiveCreator? in
-                    let name = text(entry["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let service = text(entry["service"]).lowercased()
-                    let id = text(entry["id"])
-                    guard !name.isEmpty, !service.isEmpty, !id.isEmpty,
-                          archiveCreatorRoute("creator:\(service):\(id)") != nil else { return nil }
-                    let favorites = number(entry["favorited"])
-                    return ArchiveCreator(name: name, service: service, id: id,
-                        favorites: favorites.isFinite ? Int(max(0, min(favorites, 1_000_000_000))) : 0)
-                }
-                guard !creators.isEmpty else { throw APIError.invalidResponse }
-                return creators
+                return try archiveCreatorEntries(bytes)
             } catch is CancellationError { throw CancellationError() }
             catch APIError.providerStatus(_, let status) where [401, 403, 451].contains(status) {
                 throw APIError.providerStatus(provider, status)
@@ -2551,6 +2577,30 @@ extension NativeProviderAPI {
             } catch { lastError = error }
         }
         throw lastError
+    }
+
+    /// Parse only provider directory metadata, not content or session credentials.
+    static func archiveCreatorEntries(_ bytes: Data) throws -> [ArchiveCreator] {
+        guard bytes.count <= 32 * 1024 * 1024 else { throw APIError.invalidResponse }
+        let json = try JSONSerialization.jsonObject(with: bytes)
+        let entries: [[String: Any]]
+        if let list = json as? [[String: Any]] { entries = list }
+        else { entries = rows((json as? [String: Any])?["creators"]) }
+        guard !entries.isEmpty, entries.count <= 250_000 else { throw APIError.invalidResponse }
+        var seen = Set<String>()
+        let creators = entries.compactMap { entry -> ArchiveCreator? in
+            let name = text(entry["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let service = text(entry["service"]).lowercased()
+            let id = text(entry["id"])
+            let reference = "creator:\(service):\(id)"
+            guard !name.isEmpty, name.count <= 240, archiveCreatorRoute(reference) != nil,
+                  seen.insert(reference).inserted else { return nil }
+            let favorites = number(entry["favorited"] ?? entry["favorites"])
+            return ArchiveCreator(name: name, service: service, id: id,
+                favorites: favorites.isFinite ? Int(max(0, min(favorites, 1_000_000_000))) : 0)
+        }
+        guard !creators.isEmpty else { throw APIError.invalidResponse }
+        return creators
     }
 
     static func archiveVideoTerms(_ query: ParsedQuery) -> [String]? {
@@ -2641,7 +2691,7 @@ extension NativeProviderAPI {
             let decoded = try JSONSerialization.jsonObject(with: bytes)
             if let array = decoded as? [[String: Any]] { return (array, 0) }
             if let object = decoded as? [String: Any],
-               let posts = object["posts"] as? [[String: Any]] {
+               let posts = (object["posts"] ?? object["results"]) as? [[String: Any]] {
                 return (posts, number(object["true_count"]))
             }
             throw APIError.invalidResponse
@@ -2677,8 +2727,14 @@ extension NativeProviderAPI {
 
     // Typed creator routes are embedded into the canonical post URL. Never
     // use arbitrary URLs from feed JSON for API requests.
+    static func archiveUserID(_ post: [String: Any]) -> String {
+        let user = text(post["user"])
+        return user.isEmpty ? text(post["user_id"]) : user
+    }
+
     static func archiveRowMatchesCreator(_ row: [String: Any], service: String, id: String) -> Bool {
-        text(row["service"]).lowercased() == service.lowercased() && text(row["user"]) == id
+        let post = (row["post"] as? [String: Any]) ?? row
+        return text(post["service"]).lowercased() == service.lowercased() && archiveUserID(post) == id
     }
 
     static func archivePostRoute(_ post: Post) -> (service: String, user: String, id: String)? {
@@ -2722,13 +2778,114 @@ extension NativeProviderAPI {
         return CommentPage(items: items, available: true, message: nil)
     }
 
+    /// Backwards-compatible helper for callers that only accept folders.
+    static func megaFolderURLs(in raw: String) -> [URL] {
+        MegaShareLink.links(in: raw).filter { $0.kind == .folder }.map(\.url)
+    }
+
+    /// Examine the provider's metadata only, not linked websites or arbitrary
+    /// attachments. Some providers put links in a top-level detail envelope.
+    static func archiveMegaLinks(_ payload: [String: Any]) -> [MegaShareLink] {
+        let row = archiveDetailRow(payload)
+        var fields: [String] = []
+        for key in ["content", "description", "body", "title", "url"] {
+            fields.append(text(row[key]))
+        }
+        let embed = row["embed"] as? [String: Any]
+        for key in ["url", "description", "content", "title"] { fields.append(text(embed?[key])) }
+        for source in [row, payload] {
+            for key in ["links", "embeds", "files", "attachments"] {
+                fields.append(text(source[key]))
+                fields.append(contentsOf: (source[key] as? [String]) ?? [])
+                for entry in rows(source[key]).prefix(256) {
+                    for field in ["url", "href", "link", "path", "content", "description"] {
+                        fields.append(text(entry[field]))
+                    }
+                }
+            }
+        }
+        var attachments = rows(row["attachments"]) + rows(payload["attachments"]) + rows(payload["previews"])
+        if let file = row["file"] as? [String: Any] { attachments.insert(file, at: 0) }
+        for file in attachments.prefix(256) {
+            for key in ["url", "link", "path", "name", "description", "content"] {
+                fields.append(text(file[key]))
+            }
+        }
+        var seen = Set<MegaShareLink>()
+        var links: [MegaShareLink] = []
+        for field in fields where !field.isEmpty {
+            for link in MegaShareLink.links(in: field) where seen.insert(link).inserted {
+                links.append(link)
+                if links.count == 20 { return links }
+            }
+        }
+        return links
+    }
+
+    // Fetch links only when the user requests the gallery. Never store their
+    // decryption fragments in Post, Downloads, or synchronized metadata.
+    static func archiveMegaShareLinks(session: URLSession, post: Post) async throws -> [MegaShareLink] {
+        let payload = try await archivePayload(session: session, post: post)
+        return archiveMegaLinks(payload)
+    }
+
+    static func archiveExtras(session: URLSession, post: Post) async throws -> ([Post], [URL]) {
+        guard let provider = post.providerKey else { throw APIError.invalidResponse }
+        let payload = try await archivePayload(session: session, post: post)
+        let items = archiveItems(payload, provider: provider)
+        return (items, archiveWebLinks(payload))
+    }
+
+    // Only expose links on explicit expansion. Never save external URLs in Post.
+    static func archiveWebLinks(_ payload: [String: Any]) -> [URL] {
+        var result: [URL] = []
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return [] }
+        for source in [archiveDetailRow(payload), payload] {
+            var fields = ["content", "description", "body", "url", "link"].map { text(source[$0]) }
+            if let embed = source["embed"] as? [String: Any] { fields.append(text(embed["url"])) }
+            for key in ["links", "embeds", "files", "attachments"] {
+                fields.append(contentsOf: (source[key] as? [String]) ?? [])
+                for entry in rows(source[key]).prefix(128) {
+                    for name in ["href", "link", "url"] { fields.append(text(entry[name])) }
+                }
+            }
+            for raw in fields.prefix(512) where !raw.isEmpty {
+                let value = String(raw.prefix(32768)).replacingOccurrences(of: "&amp;", with: "&")
+                for match in detector.matches(in: value, range: NSRange(value.startIndex..., in: value)) {
+                    guard let url = match.url, url.scheme == "https", url.user == nil, url.password == nil,
+                          let host = url.host?.lowercased(), !host.isEmpty,
+                          !["mega.nz", "www.mega.nz", "mega.co.nz", "www.mega.co.nz"].contains(host),
+                          !result.contains(url) else { continue }
+                    result.append(url)
+                    if result.count == 20 { return result }
+                }
+            }
+        }
+        return result
+    }
+
+    private static func archivePayload(session: URLSession, post: Post) async throws -> [String: Any] {
+        guard let provider = post.providerKey, let route = archivePostRoute(post) else { throw APIError.invalidResponse }
+        let endpoint = try url(origin(provider).absoluteString
+            + "/api/v1/\(route.service)/user/\(route.user)/post/\(route.id)")
+        let bytes = try await data(session: session, url: endpoint, provider: provider, headers: archiveAcceptHeaders)
+        guard let payload = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw APIError.invalidResponse }
+        let row = archiveDetailRow(payload)
+        guard text(row["id"]) == route.id, archiveRowMatchesCreator(row, service: route.service, id: route.user) else {
+            throw APIError.invalidResponse
+        }
+        return payload
+    }
+
     static func archiveItems(_ payload: [String: Any], provider: Provider, immersive: Bool = false,
                              videosOnly: Bool = false, locallyMatching: [String] = [],
                              dateFormatter: ISO8601DateFormatter = ISO8601DateFormatter()) -> [Post] {
         guard provider.isArchive else { return [] }
         let row = archiveDetailRow(payload)
-        let service = text(row["service"]).lowercased(), user = text(row["user"])
-        let id = text(row["id"]), title = text(row["title"])
+        let service = text(row["service"]).lowercased(), user = archiveUserID(row)
+        let id = text(row["id"])
+        let rawTitle = text(row["title"])
+        let title = MegaShareLink.links(in: rawTitle).isEmpty ? rawTitle : "Linked media"
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
         guard !service.isEmpty, !user.isEmpty, !id.isEmpty,
               [service, user, id].allSatisfy({
@@ -2737,7 +2894,10 @@ extension NativeProviderAPI {
 
         var attachments: [[String: Any]] = []
         if let main = row["file"] as? [String: Any] { attachments.append(main) }
-        attachments.append(contentsOf: self.rows(row["attachments"]))
+        else if let path = row["file"] as? String { attachments.append(["path": path]) }
+        attachments.append(contentsOf: archiveFiles(row["attachments"]))
+        attachments.append(contentsOf: archiveFiles(row["files"]))
+        if payload["post"] != nil { attachments.append(contentsOf: archiveFiles(payload["files"])) }
         // Artist/title metadata is useful but does not prove the identities
         // of people in real-life images or the content of opaque attachments.
         let author = text(row["artist"] ?? row["creator"] ?? row["user"])
@@ -2757,6 +2917,8 @@ extension NativeProviderAPI {
         let pageURL = "\(prefix)/\(service)/user/\(user)/post/\(id)"
         let published = text(row["published"])
         let timestamp = dateFormatter.date(from: published)?.timeIntervalSince1970
+        let links = immersive || videosOnly ? [] : archiveMegaLinks(payload)
+        let hasMegaFolder = !links.isEmpty
         var seen = Set<String>()
         var summarySeen = Set<String>()
         var summaries: [PostAttachmentSummary] = []
@@ -2773,17 +2935,17 @@ extension NativeProviderAPI {
         // Count eligible media, not covers or ZIPs. Keep each original
         // attachment index in the stable key across Home and Immersive.
         for (index, file) in attachments.prefix(256).enumerated() {
-            let name = text(file["name"]), path = text(file["path"])
+            let name = text(file["name"]), path = text(file["path"]).isEmpty ? text(file["url"]) : text(file["path"])
             guard let media = archiveMediaURL(path: path, provider: provider, server: text(file["server"])) else { continue }
             let recognizedKind = mediaKind(media.pathExtension) ?? mediaKind((name as NSString).pathExtension)
             let attachmentID = "\(provider.rawValue):\(service):\(user):\(id):\(index)"
-            if !immersive && !videosOnly && recognizedKind != "image",
+            if !immersive && !videosOnly && (provider != .kemono || recognizedKind != "image"),
                summarySeen.insert(media.absoluteString).inserted {
-                let filename = name.isEmpty ? media.lastPathComponent : (name as NSString).lastPathComponent
+                let filename = name.isEmpty || !MegaShareLink.links(in: name).isEmpty ? media.lastPathComponent : (name as NSString).lastPathComponent
                 let ext = (filename as NSString).pathExtension.lowercased()
                 let label = recognizedKind ?? (ext.isEmpty ? "file" : String(ext.prefix(12)))
                 summaries.append(PostAttachmentSummary(id: attachmentID, name: String(filename.prefix(240)), kind: label,
-                                                       mediaURL: recognizedKind == "audio" ? media.absoluteString : nil))
+                                                       mediaURL: ["audio", "video"].contains(recognizedKind ?? "") ? media.absoluteString : nil))
             }
             guard let kind = recognizedKind,
                   !videosOnly || kind == "video",
@@ -2830,21 +2992,75 @@ extension NativeProviderAPI {
         if let index = limited.firstIndex(where: { $0.type == "image" }) ?? limited.indices.first {
             let siblings = summaries.filter { $0.id != limited[index].stableID }
             if !siblings.isEmpty { limited[index].attachmentSummaries = siblings }
+            if hasMegaFolder { limited[index].hasMegaFolder = true }
+        } else if hasMegaFolder || (!immersive && !videosOnly && provider == .pawchive && result.isEmpty) {
+            var post = Post(key: "\(provider.rawValue):\(service):\(user):\(id):cloud",
+                            id: id, provider: provider.rawValue, tags: tags, pageUrl: pageURL, type: hasMegaFolder ? "cloud" : "source")
+            post.caption = title
+            post.creator = author
+            post.category = service
+            post.createdAt = timestamp
+            post.hasMegaFolder = hasMegaFolder
+            post.attachmentSummaries = summaries
+            if locallyMatching.allSatisfy({ containsKeyword($0, in: post) }) { limited.append(post) }
+        }
+        if hasMegaFolder, let group = limited.first(where: { $0.hasMegaFolder == true })?.linkedMediaGroupID {
+            RecentMegaLinks.shared.remember(links, group: group)
         }
         return limited
     }
 
     // Detail responses on newer Kemono/Coomer deployments separate post
     // metadata from the file records that name each attachment's CDN server.
+    private static func archiveFiles(_ value: Any?) -> [[String: Any]] {
+        ((value as? [Any]) ?? []).map { entry in
+            var file = entry as? [String: Any] ?? [:]
+            if text(file["path"]).isEmpty {
+                file["path"] = (entry as? String) ?? text(file["url"])
+            }
+            return file
+        }
+    }
+
     static func archiveDetailRow(_ payload: [String: Any]) -> [String: Any] {
         guard var post = payload["post"] as? [String: Any] else { return payload }
-        let files = rows(payload["attachments"]) + rows(payload["previews"])
-        func merged(_ file: [String: Any]) -> [String: Any] {
-            guard let match = files.first(where: { text($0["path"]) == text(file["path"]) }) else { return file }
-            return file.merging(match) { _, advertised in advertised }
+        let originals = archiveFiles(payload["attachments"])
+        func identity(_ file: [String: Any]) -> String? {
+            let raw = text(file["path"])
+            guard !raw.isEmpty else { return nil }
+            let path = URLComponents(string: raw)?.percentEncodedPath ?? raw
+            if path.hasPrefix("/data/") { return String(path.dropFirst(5)) }
+            if path.hasPrefix("data/") { return "/" + String(path.dropFirst(5)) }
+            return path
         }
-        if let file = post["file"] as? [String: Any] { post["file"] = merged(file) }
-        post["attachments"] = rows(post["attachments"]).map(merged)
+        let metadata = originals + rows(payload["previews"])
+        func merged(_ file: [String: Any]) -> [String: Any] {
+            guard let key = identity(file),
+                  let match = metadata.first(where: { identity($0) == key }) else { return file }
+            var result = file.merging(match) { _, advertised in advertised }
+            // Keep the original file path, including any signed query. The
+            // envelope may use a different spelling of the same relative path.
+            if let raw = file["path"] as? String,
+               let original = URLComponents(string: raw), original.scheme != nil || original.query != nil {
+                result["path"] = raw
+            }
+            return result
+        }
+        var seen = Set<String>()
+        if let file = post["file"] as? [String: Any] {
+            let main = merged(file)
+            post["file"] = main
+            if let key = identity(main) { seen.insert(key) }
+        }
+        // Preserve the nested attachment indices. Append originals that
+        // exist only in the outer envelope, not preview-only metadata.
+        var attachments = archiveFiles(post["attachments"]).map(merged)
+        for file in attachments { if let key = identity(file) { seen.insert(key) } }
+        for file in originals {
+            guard let key = identity(file), seen.insert(key).inserted else { continue }
+            attachments.append(file)
+        }
+        post["attachments"] = attachments
         return post
     }
 
@@ -2858,7 +3074,7 @@ extension NativeProviderAPI {
         guard text(row["id"]) == route.id, archiveRowMatchesCreator(row, service: route.service, id: route.user) else {
             throw APIError.invalidResponse
         }
-        let items = archiveItems(row, provider: provider)
+        let items = archiveItems(payload, provider: provider)
         // A changed CDN host must not change the selected attachment. Match
         // the original file path before considering the stable attachment key.
         let match: Post?
@@ -2878,6 +3094,15 @@ extension NativeProviderAPI {
               !path.isEmpty, !path.contains("\\"),
               !path.contains("..") else { return nil }
         guard let domain = provider.archiveDomain else { return nil }
+        func advertisedHost() -> String? {
+            guard !server.isEmpty else { return nil }
+            let address = server.contains("://") ? server : "https://" + server
+            guard let cdn = URL(string: address), cdn.scheme == "https", cdn.user == nil,
+                  cdn.password == nil, cdn.port == nil, let host = cdn.host?.lowercased(),
+                  host == domain || host.hasSuffix("." + domain),
+                  ["", "/", "/data", "/data/"].contains(cdn.path), cdn.query == nil, cdn.fragment == nil else { return nil }
+            return host
+        }
         var suffix = path
         if let parsed = URL(string: path), parsed.scheme != nil {
             guard parsed.scheme == "https", parsed.user == nil, parsed.password == nil, parsed.port == nil,
@@ -2885,6 +3110,12 @@ extension NativeProviderAPI {
                   host == domain || host.hasSuffix("." + domain) else { return nil }
             // Repair website-host URLs created by the first Pawchive adapter.
             // Preserve explicit first-party CDN locations and query strings.
+            if !thumbnail, host == domain, parsed.path.hasPrefix("/data/"), !server.isEmpty {
+                guard let advertised = advertisedHost() else { return nil }
+                var fixed = URLComponents(url: parsed, resolvingAgainstBaseURL: false)
+                fixed?.host = advertised
+                return fixed?.url
+            }
             if provider == .pawchive, host == domain, parsed.path.hasPrefix("/data/") {
                 var fixed = URLComponents(url: parsed, resolvingAgainstBaseURL: false)
                 fixed?.host = "file.pawchive.pw"
@@ -2898,10 +3129,7 @@ extension NativeProviderAPI {
         let base: String
         if thumbnail { base = "https://img.\(domain)/thumbnail/data" }
         else if !server.isEmpty {
-            guard let cdn = URL(string: server), cdn.scheme == "https", cdn.user == nil,
-                  cdn.password == nil, cdn.port == nil, let host = cdn.host?.lowercased(),
-                  host == domain || host.hasSuffix("." + domain),
-                  ["", "/", "/data", "/data/"].contains(cdn.path), cdn.query == nil, cdn.fragment == nil else { return nil }
+            guard let host = advertisedHost() else { return nil }
             base = "https://\(host)/data"
         } else { base = provider == .pawchive ? "https://file.pawchive.pw/data" : "https://\(domain)/data" }
         return URL(string: base + suffix)

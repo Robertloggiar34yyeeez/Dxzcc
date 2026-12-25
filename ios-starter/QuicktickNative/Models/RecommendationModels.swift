@@ -199,7 +199,10 @@ struct ReversibleSkipModel: Codable, Sendable, Equatable {
     mutating func mark(_ sample: Evidence) {
         evidence.removeAll { $0.id == sample.id }
         evidence.append(sample)
-        if evidence.count > 128 { evidence.removeFirst(evidence.count - 128) }
+        if evidence.lazy.filter({ $0.provider == sample.provider }).count > 128,
+           let oldest = evidence.firstIndex(where: { $0.provider == sample.provider }) {
+            evidence.remove(at: oldest)
+        }
     }
     @discardableResult
     mutating func neutralize(_ id: String) -> Bool {
@@ -211,7 +214,7 @@ struct ReversibleSkipModel: Codable, Sendable, Equatable {
 }
 
 struct RecommendationState: Codable, Sendable, Equatable {
-    static let currentVersion = 5
+    static let currentVersion = 6
     var version: Int = currentVersion
     var profiles: [String: RecommendationProfile] = [:]
     var candidatePages: [String: Int] = [:]

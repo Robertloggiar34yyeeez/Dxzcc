@@ -6,13 +6,16 @@ options:
 settings:
   base:
     SWIFT_VERSION: 6.0
-    CURRENT_PROJECT_VERSION: 61
+    OTHER_SWIFT_FLAGS: "$(inherited) -Xcc -DHAVE_LIBUV -Xcc -DENABLE_CHAT"
+    CURRENT_PROJECT_VERSION: 79
     MARKETING_VERSION: "1.4"
     GENERATE_INFOPLIST_FILE: YES
     INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
     INFOPLIST_KEY_UILaunchScreen_Generation: YES
     INFOPLIST_KEY_QUICKTICK_API_BASE_URL: "$(QUICKTICK_API_BASE_URL)"
 packages:
+  MEGASDK:
+    path: MegaRuntime
   ml-stable-diffusion:
     url: https://github.com/apple-aiml-research/ml-stable-diffusion.git
     exactVersion: 1.1.1
@@ -28,6 +31,8 @@ targets:
     sources:
       - QuicktickNative
     dependencies:
+      - package: MEGASDK
+        product: MEGASdk
       - package: ml-stable-diffusion
         product: StableDiffusion
       - package: QuicktickMirageRuntime

@@ -1,0 +1,59 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+// SDK source and matching dependency binary are pinned to the pair used
+// by MEGA iOS at d05f9cae5f4907f3d58845bd4594b071fe0b1330.
+// See scripts/prepare-mega-sdk.sh. Dependency hashes are verified by SwiftPM.
+let package = Package(
+    name: "MEGASDK",
+    platforms: [.iOS(.v16)],
+    products: [.library(name: "MEGASdk", targets: ["MEGASdk"])],
+    targets: [
+        .target(
+            name: "MEGASdkCpp",
+            dependencies: ["libmega"],
+            path: "Sources/MEGASDK",
+            exclude: [
+                "Package.swift", "bindings", "cmake", "contrib", "examples",
+                "src/android", "src/common/client_adapter_with_sync.cpp",
+                "src/common/platform/windows", "src/file_service/documentation",
+                "src/fuse/supported", "third_party/utf8proc/utf8proc_data.c",
+                "src/win32", "tests", "tools"
+            ],
+            cxxSettings: [
+                .headerSearchPath("bindings/ios"),
+                .headerSearchPath("include/mega/osx"),
+                .headerSearchPath("include/mega/posix"),
+                .headerSearchPath("src/common/platform/posix"),
+                .headerSearchPath("src/file_service"),
+                .headerSearchPath("src/fuse/unsupported"),
+                .headerSearchPath("third_party"),
+                .define("ENABLE_CHAT"),
+                .define("HAVE_LIBUV"),
+                .define("NDEBUG", .when(configuration: .release))
+            ],
+            linkerSettings: [
+                .linkedFramework("QuickLookThumbnailing"), .linkedFramework("AVFoundation"),
+                .linkedFramework("CoreFoundation"), .linkedFramework("CFNetwork"),
+                .linkedFramework("Security"), .linkedFramework("CoreGraphics"),
+                .linkedFramework("ImageIO"), .linkedFramework("UIKit"),
+                .linkedFramework("Foundation"), .linkedFramework("UniformTypeIdentifiers"),
+                .linkedLibrary("z"), .linkedLibrary("sqlite3")
+            ]
+        ),
+        .target(
+            name: "MEGASdk", dependencies: ["MEGASdkCpp"],
+            path: "Sources/MEGASDK/bindings/ios",
+            cxxSettings: [
+                .headerSearchPath("../../include"), .headerSearchPath("Private"),
+                .define("ENABLE_CHAT"), .define("HAVE_LIBUV")
+            ]
+        ),
+        .binaryTarget(
+            name: "libmega",
+            url: "https://s3.g.s4.mega.io/dmlaaezwz52y37atz56mfvmrvltfagrltbgpr/ios-xcframeworks/libmega_25_12_12.xcframework.zip",
+            checksum: "f1e94204bf47c79f65733bc5e9b9606857448a1645c88a59d106c643fac38b92"
+        )
+    ],
+    cxxLanguageStandard: .cxx17
+)

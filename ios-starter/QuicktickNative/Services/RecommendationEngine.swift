@@ -460,11 +460,19 @@ actor RecommendationEngine {
         // tag a permanent "strong" preference. Train the immediate serving
         // model on a bounded, newest-first window while keeping the persisted
         // long-term feedback profile and all user-selected interests intact.
-        let recent = Array(favorites.sorted { lhs, rhs in
+        let sorted = favorites.sorted { lhs, rhs in
             let a = favoriteTimestamps[lhs.stableID] ?? Int64(lhs.createdAt ?? 0)
             let b = favoriteTimestamps[rhs.stableID] ?? Int64(rhs.createdAt ?? 0)
             return a == b ? lhs.stableID < rhs.stableID : a > b
-        }.prefix(384))
+        }
+        var perProvider: [String: Int] = [:]
+        var seen = Set<String>()
+        let recent = sorted.filter { post in
+            let source = post.providerKey?.rawValue ?? post.provider.lowercased()
+            guard perProvider[source, default: 0] < 384, seen.insert(post.stableID).inserted else { return false }
+            perProvider[source, default: 0] += 1
+            return true
+        }
         currentFavorites = recent
         conditionalTaste.train(recent, taxonomy: taxonomy)
         rule34FormatTaste.train(recent)
@@ -719,7 +727,7 @@ actor RecommendationEngine {
     // Acquisition, not only reranking, follows engagement. Explicitly chosen
     // identities alternate with learned interests; one in four is broad.
     // Each query owns its cursor in the existing persisted recommendation state.
-    func candidateRequest(context: String, provider: Provider, taste: TasteChoice, excluded: [String], forceBroad: Bool = false) -> CandidateRequest {
+    func candidateRequest(context: String, provider: Provider, taste: TasteChoice, excluded: [String], forceBroad: Bool = false, companionLane: Bool = false) -> CandidateRequest {
         let queryExclusions = RecommendationTagRules.queryExclusions(
             excluded + tasteTokens(source: provider.rawValue, values: taste.notInto))
         let blocked = Set(queryExclusions.map { $0.lowercased() })
@@ -733,7 +741,7 @@ actor RecommendationEngine {
             : chosen
         // Keep learned acquisition separate: adding many explicit tags must not
         // evict the established profile from candidate discovery.
-        let learnedHistory = positiveTermEntries(source: provider.rawValue, taste: TasteChoice(), limit: 12)
+        let learnedHistory = positiveTermEntries(source: provider.rawValue, taste: TasteChoice(), limit: 140)
             .filter {
                 $0.1 >= 3 && !blocked.contains($0.0) && !explicit.contains($0.0)
                 && (!hasIdentityFavorites || isFavoriteIdentity($0.0, source: provider.rawValue))
@@ -752,7 +760,7 @@ actor RecommendationEngine {
                 && !Self.genericTasteTerms.contains(RecommendationTagRules.canonical($0.0))
                 && !Self.lowSignalDiscoveryTags.contains(RecommendationTagRules.canonical($0.0))
             }
-        let saved = savedFavoriteTerms(source: provider.rawValue, limit: 14)
+        let saved = savedFavoriteTerms(source: provider.rawValue, limit: 128)
             .filter {
                 !blocked.contains($0.0) && !explicit.contains($0.0)
                 && (!hasIdentityFavorites || isFavoriteIdentity($0.0, source: provider.rawValue))
@@ -786,11 +794,11 @@ actor RecommendationEngine {
         let learned: [String] = Array(sortedInterests.prefix(16))
         let roundKey = context + "|round"
         let round = max(0, (state.candidatePages[roundKey] ?? 1) - 1)
-        advanceCandidatePage(context: roundKey, nextPage: (round + 1) % 12_000 + 1)
+        if !forceBroad { advanceCandidatePage(context: roundKey, nextPage: (round + 1) % 12_000 + 1) }
         // Alternate user-chosen identities and learned interests instead of
         // letting one high-weight learned topic consume three consecutive slots.
         // Keep the fourth request broad for safe new discoveries.
-        var focused = !forceBroad && (!explicit.isEmpty || !learned.isEmpty) && round % 4 != 3
+        var focused = !forceBroad && (!explicit.isEmpty || !learned.isEmpty) && (companionLane || round % 4 != 3)
         var terms: [String]
         if !focused { terms = [] }
         else if !explicit.isEmpty && (learned.isEmpty || round % 4 != 1) {
@@ -1135,7 +1143,7 @@ actor RecommendationEngine {
         // An instant swipe away is an explicitly reversible negative; unlike a
         // thumbs-down it does not change permanent term evidence or visual profiles.
         let candidateTerms = Set(postTerms.map(RecommendationTagRules.canonical))
-        let recentSkips = state.reversibleSkips.evidence.suffix(36).filter { $0.provider == source }
+        let recentSkips = Array(state.reversibleSkips.evidence.filter { $0.provider == source }.suffix(36))
         let approvedIdentities = (favoriteCharacters[source] ?? []).union(favoriteArtists[source] ?? [])
         let ignored = Self.genericTasteTerms.union(Self.lowSignalDiscoveryTags)
             .union(Self.broadDiversityTags).union(approvedIdentities)
@@ -1185,7 +1193,7 @@ actor RecommendationEngine {
             effectiveTermScore(source: source, term: $0, taste: taste, learned: general) < -0.5
         }.count
         score -= Double(negativeHits) * 24
-        let recentTerms = cachedRecentTerms ?? Set(recent.suffix(10).flatMap { terms(for: $0) })
+        let recentTerms = cachedRecentTerms ?? Set(recent.filter { $0.providerKey == post.providerKey }.suffix(10).flatMap { terms(for: $0) })
         score -= min(6, Double(postTerms.filter(recentTerms.contains).count) * 0.42)
         if contextualRanking, let context = state.contextualProfiles[scopedKey], let features = VisualFeatures.metadata(post, taxonomy: taxonomy) {
             score += context.score(features) * 4
@@ -1265,8 +1273,8 @@ actor RecommendationEngine {
             let recentAnchors = Set(sessionTaste.strongInterests(provider: source, limit: 12)
                 .filter { $0.1 >= 2.7 }.map { RecommendationTagRules.canonical($0.0) })
             let learnedAnchors = Set(positiveTermEntries(source: source, taste: TasteChoice(),
-                limit: 16, learned: profile(for: source))
-                .filter { $0.1 >= 3.0 }.map { RecommendationTagRules.canonical($0.0) })
+                limit: 140, learned: profile(for: source))
+                .filter { $0.1 >= 3.0 && !Self.genericTasteTerms.contains(RecommendationTagRules.canonical($0.0)) && !Self.lowSignalDiscoveryTags.contains(RecommendationTagRules.canonical($0.0)) }.prefix(16).map { RecommendationTagRules.canonical($0.0) })
             let anchors = Set(selected.union(reinforced).union(recentAnchors).union(learnedAnchors)
                 .filter { tag in
                     !Self.genericTasteTerms.contains(tag) &&
@@ -1430,10 +1438,13 @@ actor RecommendationEngine {
     func rankFast(_ candidates: [Post], taste: TasteChoice, recent: [Post], visualScores: [String: Double] = [:], strict: Bool = false) -> [Post] {
         let start = Date(); defer { FeedPerformance.emit("rank_fast", started: start, count: min(384, candidates.count)) }
         guard let first = candidates.first else { return [] }
-        let p = profile(for: first.provider.lowercased())
-        let hasSignal = !state.contextualProfiles.isEmpty || !state.scopedProfiles.isEmpty || !savedFavoriteAffinity.isEmpty || !taste.into.isEmpty || !taste.artists.isEmpty || !taste.notInto.isEmpty || !taste.characterTags.isEmpty
+        let source = first.providerKey
+        let recent = recent.filter { $0.providerKey == source }
+        let sourceName = first.provider.lowercased()
+        let p = profile(for: sourceName)
+        let hasSignal = state.contextualProfiles.keys.contains { $0.hasPrefix(sourceName + "|") } || state.scopedProfiles.keys.contains { $0.hasPrefix(sourceName + "|") } || savedFavoriteAffinity[sourceName]?.isEmpty == false || !taste.into.isEmpty || !taste.artists.isEmpty || !taste.notInto.isEmpty || !taste.characterTags.isEmpty
             || !p.terms.isEmpty || !p.negativeThemes.isEmpty || !p.termEvidence.isEmpty
-        guard hasSignal || !state.reversibleSkips.evidence.isEmpty || !visualScores.isEmpty else {
+        guard hasSignal || state.reversibleSkips.evidence.contains(where: { $0.provider == sourceName }) || candidates.contains(where: { visualScores[$0.stableID] != nil }) else {
             let allowed = candidates.filter { post in
                 !isHardDisliked(post, taste: taste) &&
                 !RecommendationQualityModel.rejects(visual: visualScores[post.stableID]) &&
@@ -1448,7 +1459,6 @@ actor RecommendationEngine {
         let recentTerms = Set(recent.suffix(10).flatMap { terms(for: $0) })
         // Keep the previous ranker selectable for regression comparisons.
         let useReferences = !UserDefaults.standard.bool(forKey: "quicktick-recommendation-v2-only")
-        let source = first.providerKey
         let generic = Self.genericTasteTerms.union(Self.lowSignalDiscoveryTags)
         let references: [Set<String>] = useReferences ? currentFavorites.lazy
             .filter { $0.providerKey == source }.prefix(32)
@@ -1489,9 +1499,10 @@ actor RecommendationEngine {
         // candidates to 128. Otherwise a semantically excellent match that had
         // sparse metadata could never compete in the final reranker.
         // scores() is cache-only; no network or Core ML inference runs here.
+        let source = candidates.first?.providerKey
+        let recent = recent.filter { $0.providerKey == source }
         let recentTerms = Set(recent.suffix(10).flatMap { terms(for: $0) })
         let useReferences = !UserDefaults.standard.bool(forKey: "quicktick-recommendation-v2-only")
-        let source = candidates.first?.providerKey
         let generic = Self.genericTasteTerms.union(Self.lowSignalDiscoveryTags)
         let references: [Set<String>] = useReferences ? currentFavorites.lazy
             .filter { $0.providerKey == source }.prefix(32)
@@ -1736,9 +1747,23 @@ actor RecommendationEngine {
 
     private func positiveTermEntries(source: String, taste: TasteChoice, limit: Int, learned: RecommendationProfile? = nil) -> [(String, Double)] {
         let p = learned ?? profile(for: source)
-        let candidates = Set(p.terms.keys).union(tasteTokens(source: source, values: selectedTasteValues(taste))).union(tasteTokens(source: source, values: taste.notInto))
-        return candidates.map { ($0, effectiveTermScore(source: source, term: $0, taste: taste, learned: p)) }
-            .filter { $0.1 > 0.2 }.sorted { $0.1 > $1.1 }.prefix(limit).map { $0 }
+        var candidates = Set<String>(p.terms.keys)
+        candidates.formUnion(tasteTokens(source: source, values: selectedTasteValues(taste)))
+        candidates.formUnion(tasteTokens(source: source, values: taste.notInto))
+
+        // Keep scoring and ordering separate so release builds do not have to
+        // infer a nested map/filter/sort expression involving tuple overloads.
+        var entries: [(String, Double)] = []
+        entries.reserveCapacity(candidates.count)
+        for term in candidates {
+            let weight: Double = effectiveTermScore(source: source, term: term, taste: taste, learned: p)
+            if weight > 0.2 { entries.append((term, weight)) }
+        }
+        entries.sort { lhs, rhs in
+            if lhs.1 == rhs.1 { return lhs.0 < rhs.0 }
+            return lhs.1 > rhs.1
+        }
+        return Array(entries.prefix(limit))
     }
 
     private func applyTermDelta(_ profile: inout RecommendationProfile, terms: [String], delta: Double) {

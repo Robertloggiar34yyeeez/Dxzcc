@@ -65,7 +65,7 @@ struct ImmersiveFeedView: View {
                 ?? (offline ? store.activeTab == 3 : (onClose != nil ? store.activeTab == 0 : store.activeTab == 1)))
     }
     private var playbackOwner: String { offline ? "offline-immersive" : (collectionTab == 2 ? "favorites-immersive" : (onClose != nil ? "home-immersive" : "immersive")) }
-    private var interactiveCloseAllowed: Bool { true }
+    private var interactiveCloseAllowed: Bool { playbackOwner != "immersive" }
     private var smoothNichePaging: Bool {
         offline || (onClose != nil && collectionTab == nil &&
             store.selectedProvider == .redgifs && store.queryText.hasPrefix("niche:"))
@@ -130,8 +130,7 @@ struct ImmersiveFeedView: View {
         .sheet(isPresented: $preferencesVisible) { TasteOnboardingView() }
         .sheet(isPresented: $searchVisible) { NativeSearchBar(immersive: true) }
         .quicktickEdgeBack {
-            // Nested viewers close to their originating feed. The primary
-            // Immersive tab returns to Home without affecting page navigation.
+            guard interactiveCloseAllowed else { return }
             if let onClose { onClose() }
             else { Task { await store.selectFeedTab(0) } }
         }
@@ -151,6 +150,10 @@ struct ImmersiveFeedView: View {
                 // Going back removes a prior instant-skip dislike; it does not
                 // generate positive feedback or undo an explicit thumbs-down.
                 store.neutralizeQuickSkip(mediaPosts[next])
+            }
+            if !offline, collectionTab == nil, presentationActive, store.isForeground,
+               let oldID, key != nil, now.timeIntervalSince(activeSince) >= 1, let previous = mediaPosts.first(where: { $0.stableID == oldID }) {
+                store.rememberWrappedView(previous)
             }
             activeSince = now
             store.protectImmersivePost(key)
@@ -335,7 +338,7 @@ struct ImmersiveFeedView: View {
             }
             return
         }
-        if dragAxis == .horizontal {
+        if interactiveCloseAllowed && dragAxis == .horizontal {
             let complete = horizontalCloseDrag >= viewport.width * 0.28 ||
                 (horizontalCloseDrag >= 50 && velocity.width >= 650)
             if complete {
@@ -450,71 +453,15 @@ struct ImmersiveFeedView: View {
     }
     private func prewarm() async {
         guard presentationActive, store.isForeground, !store.isManualVisualScanRunning, !Task.isCancelled else { return }
-        // Home can open this viewer with feedMediaOnly == false. That must not
-        // disable its upcoming-clip preload once Immersive is on screen.
         let clips = mediaPosts
         guard let activeID, let index = clips.firstIndex(where: { $0.stableID == activeID }) else { return }
-        // Keep lightweight posters two swipes ahead, but open only the next
-        // video's stream. This avoids a blank page on rapid iPad swipes.
-        let warmIndices = ImmersivePreloadPlan.retainedIndices(current: index, count: clips.count)
-        let forwardIndices = ImmersivePreloadPlan.forwardIndices(current: index, count: clips.count)
-        store.players.capacity = 3
-        store.players.retain(Set(warmIndices.map { clips[$0].stableID }))
-        previews.retain(Set(warmIndices.map { clips[$0].stableID }))
-        let offlineMode = offline
-        let presentingTab = collectionTab ?? (offline ? 3 : (onClose != nil ? 0 : 1))
-        let feedStore = store
-        let resolver = store.resolver
-        let pool = store.players
-        let previewCache = previews
-        await withTaskGroup(of: Void.self) { group in
-            // Fetch the visible poster first; decoding future posters must
-            // not compete at the same priority with the current media startup.
-            group.addTask(priority: .userInitiated) { await previewCache.load(clips[index]) }
-            // A ready poster prevents a blank transition even if the next
-            // CDN stream still needs a moment to produce its first frame.
-            for (distance, next) in forwardIndices.enumerated() {
-                let post = clips[next]
-                group.addTask(priority: distance == 0 ? .userInitiated : .utility) {
-                    await previewCache.load(post)
-                }
-                if distance == 0 && ["video", "gif"].contains(post.type.lowercased()) {
-                    group.addTask(priority: .utility) {
-                        // Let the visible clip acquire its stream and render
-                        // a frame before the next clip competes for bandwidth.
-                        if !offlineMode {
-                            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-                            // Direct clips should get the first network buffer
-                            // before the next stream starts requesting bytes.
-                            let current = clips[index].playbackSource
-                            if current.type.lowercased() == "video",
-                               let currentURL = URL(string: current.mediaUrl),
-                               VideoStartupPolicy.directNativeFile(currentURL) {
-                                for _ in 0..<8 {
-                                    if await pool.isActivelyPlaying(activeID) { break }
-                                    do { try await Task.sleep(for: .milliseconds(125)) } catch { return }
-                                }
-                                guard await pool.isActivelyPlaying(activeID) else { return }
-                            }
-                        }
-                        guard !Task.isCancelled else { return }
-                        let url: URL?
-                        if offlineMode { url = URL(string: post.mediaUrl) }
-                        else { url = try? await resolver.resolve(post.playbackSource).mediaUrlURL }
-                        guard !Task.isCancelled, let url else { return }
-                        let stillPresenting = await MainActor.run {
-                            feedStore.isForeground && !feedStore.isManualVisualScanRunning &&
-                                feedStore.activeTab == presentingTab
-                        }
-                        guard stillPresenting, !Task.isCancelled else { return }
-                        if post.type.lowercased() == "video" {
-                            await pool.prewarm(key: post.stableID, url: url)
-                        } else {
-                            await MediaImagePipeline.shared.prefetchGIF(url: url)
-                        }
-                    }
-                }
-            }
+        let window = ImmersivePreloadPlan.retainedIndices(current: index, count: clips.count)
+        store.players.retain([activeID])
+        previews.retain(Set(window.map { clips[$0].stableID }))
+        await previews.load(clips[index])
+        for next in ImmersivePreloadPlan.forwardIndices(current: index, count: clips.count) {
+            guard !Task.isCancelled, presentationActive, store.isForeground else { return }
+            await previews.load(clips[next])
         }
     }
 
@@ -828,11 +775,13 @@ private struct ImmersiveItemView: View {
                 ImmersiveTouchSurface(id: post.stableID, onSingleTap: {
                     if post.isImmersiveMedia { playing.toggle(); playing ? player?.play() : player?.pause() }
                 }, onDoubleTap: { normalizedX in
-                    interacted = true
                     if post.type.lowercased() == "video",
                        normalizedX <= 0.44 || normalizedX >= 0.56 {
+                        guard playbackOwner != "immersive" else { return }
+                        interacted = true
                         seekImmersive(forward: normalizedX >= 0.56)
                     } else {
+                        interacted = true
                         if store.favorites[post.stableID] == nil { store.toggleFavorite(post) }
                         withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) { likePulse = true }
                     }
@@ -934,17 +883,6 @@ private struct ImmersiveItemView: View {
                     }.background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12)).padding()
                 }
             }
-            .overlay {
-                if active, post.isImmersiveMedia, (!ready || !introReady || waitingForPlayback), gifURL == nil, error == nil {
-                    VStack(spacing: 5) {
-                        InfinityLoader(size: 44)
-                        Text(waitingForPlayback && ready ? "Buffering video" : "Loading media")
-                            .font(.caption2.weight(.medium)).foregroundStyle(.white.opacity(0.82))
-                    }
-                    .padding(14).background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 17))
-                    .allowsHitTesting(false)
-                }
-            }
             .clipped()
         }
         .sheet(isPresented: $showComments) { CommentsView(post: post) }
@@ -1010,7 +948,7 @@ private struct ImmersiveItemView: View {
                         // An additional resume seek races with the 10-second
                         // Pornhub seek and can bounce the clip back to 0:00.
                         let skippingIntro = shouldSkipIntro
-                        if let resume = PlaybackPosition.resume(store.resumePosition(post.stableID), duration: length),
+                        if !offline, let resume = PlaybackPosition.resume(store.resumePosition(post.stableID), duration: length),
                            (!skippingIntro || (post.providerKey == .hanime && resume > VideoIntroPolicy.startTime(duration: length, enabled: true, provider: post.provider) + 2)),
                            abs(seconds - resume) > 2 {
                             player.seek(to: CMTime(seconds: resume, preferredTimescale: 600), toleranceBefore: CMTime(seconds: 0.25, preferredTimescale: 600), toleranceAfter: CMTime(seconds: 0.25, preferredTimescale: 600), completionHandler: { _ in })
@@ -1160,7 +1098,7 @@ private struct ImmersiveItemView: View {
             guard !Task.isCancelled, active, presentationActive, store.isForeground, !store.isManualVisualScanRunning else { return }
             if post.type.lowercased() == "gif" { gifURL = url; return }
             if offline {
-                try await store.players.prepareLocalPlayback(key: post.stableID, url: url)
+                try await store.players.prepareLocalPlayback(key: post.stableID, url: url, owner: playbackOwner)
                 guard !Task.isCancelled, active, presentationActive, store.isForeground else { return }
             }
             introReady = !shouldSkipIntro

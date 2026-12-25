@@ -13,7 +13,8 @@ extension XCTestCase {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("QuicktickTest-" + UUID().uuidString, isDirectory: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
-        return AppStore(api: api, localStorage: LocalStateStore(directory: directory))
+        return AppStore(api: api, localStorage: LocalStateStore(directory: directory),
+                        visualDirectory: directory.appendingPathComponent("visual", isDirectory: true))
     }
 }
 

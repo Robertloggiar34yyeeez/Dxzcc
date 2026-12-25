@@ -196,7 +196,7 @@ final class PlayerPool: ObservableObject {
         let asset = mediaHeaders.isEmpty ? AVURLAsset(url: url)
             : AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": mediaHeaders])
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = 3
+        item.preferredForwardBufferDuration = VideoStartupPolicy.forwardBufferDuration(url)
         let player = AVPlayer(playerItem: item)
         if Self.isLocalHLSPackage(url) {
             player.appliesMediaSelectionCriteriaAutomatically = false
@@ -215,7 +215,10 @@ final class PlayerPool: ObservableObject {
     }
 
     /// Never select a rendition outside the local HLS cache during offline playback.
-    func prepareLocalPlayback(key: String, url: URL) async throws {
+    func prepareLocalPlayback(key: String, url: URL, owner: String? = nil) async throws {
+        // A newly selected downloaded item must not inherit a cached playhead.
+        // Pause/resume of the same visible selection still preserves position.
+        if let owner, activeKey != key || activeOwner != owner { release(key) }
         guard Self.isLocalHLSPackage(url) else { return }
         let player = player(for: key, url: url)
         guard let item = player.currentItem, let asset = item.asset as? AVURLAsset else {
@@ -445,8 +448,29 @@ final class PlayerPool: ObservableObject {
             }
         }
     }
-    func release(_ key: String) { introAttempts.removeValue(forKey: key); introObservers.removeValue(forKey: key); introSkipped.remove(key); warmAttempts.removeValue(forKey: key); prerollStarted.remove(key); players[key]?.cancelPendingPrerolls(); if suspendedPlayback?.key == key { suspendedPlayback = nil }; if activeKey == key { activeKey = nil; activeOwner = nil }; warming.remove(key); urls.removeValue(forKey: key); warmObservers.removeValue(forKey: key); players.removeValue(forKey: key)?.pause(); order.removeAll { $0 == key } }
-    func releaseAll() { pauseAll(); introAttempts.removeAll(); introObservers.removeAll(); introSkipped.removeAll(); urls.removeAll(); players.removeAll(); order.removeAll() }
+    func release(_ key: String) {
+        introAttempts.removeValue(forKey: key)
+        introObservers.removeValue(forKey: key)
+        introSkipped.remove(key)
+        warmAttempts.removeValue(forKey: key)
+        prerollStarted.remove(key)
+        players[key]?.cancelPendingPrerolls()
+        if suspendedPlayback?.key == key { suspendedPlayback = nil }
+        if activeKey == key { activeKey = nil; activeOwner = nil }
+        warming.remove(key)
+        urls.removeValue(forKey: key)
+        warmObservers.removeValue(forKey: key)
+        if let retired = players.removeValue(forKey: key) {
+            retired.pause()
+            retired.replaceCurrentItem(with: nil)
+        }
+        order.removeAll { $0 == key }
+    }
+    func releaseAll() {
+        pauseAll()
+        for key in Array(players.keys) { release(key) }
+        introSkipped.removeAll()
+    }
     func retain(_ keys: Set<String>) {
         // A stale prewarm window must never release the currently owned clip.
         for key in Array(players.keys) where !keys.contains(key) && key != activeKey {

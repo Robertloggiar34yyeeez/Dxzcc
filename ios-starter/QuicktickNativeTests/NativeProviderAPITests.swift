@@ -9,6 +9,20 @@ private final class NativeRequestLog: @unchecked Sendable {
     func reset() { lock.lock(); defer { lock.unlock() }; values.removeAll() }
 }
 
+private final class DeniedArchiveDirectoryProtocol: URLProtocol, @unchecked Sendable {
+    static let log = NativeRequestLog()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.log.append(request)
+        guard let url = request.url, let response = HTTPURLResponse(url: url, statusCode: 403,
+            httpVersion: nil, headerFields: nil) else { return }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 private final class NativeProviderProtocol: URLProtocol, @unchecked Sendable {
     static let log = NativeRequestLog()
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -421,6 +435,78 @@ private final class RateLimitProtocol: URLProtocol, @unchecked Sendable {
 }
 
 final class NativeProviderAPITests: XCTestCase {
+    func testArchiveMenusIncludeAlternateFilesAndPreserveSourceFallback() throws {
+        var row: [String: Any] = ["id": "9", "user": "12", "service": "patreon",
+                                  "links": ["https://example.org/page", "https://example.org/page"]]
+        let source = try XCTUnwrap(NativeProviderAPI.archiveItems(row, provider: .pawchive).first)
+        XCTAssertEqual(source.type, "source")
+        XCTAssertTrue(source.mediaUrl.isEmpty)
+        XCTAssertNotNil(NativeProviderAPI.archivePostRoute(source))
+        XCTAssertTrue(NativeProviderAPI.archiveItems(row, provider: .pawchive, immersive: true).isEmpty)
+        XCTAssertEqual(NativeProviderAPI.archiveWebLinks(row).map(\.absoluteString), ["https://example.org/page"])
+        row["file"] = ["path": "/ab/cover.jpg"]
+        row["attachments"] = [["url": "/ab/video.mp4"], ["path": "/ab/other.png"]]
+        row["files"] = ["/ab/song.mp3", "/ab/video.mp4"]
+        for provider in [Provider.coomer, .pawchive] {
+            let items = NativeProviderAPI.archiveItems(row, provider: provider)
+            XCTAssertEqual(items.map(\.type), ["image", "video", "image", "audio"])
+            let cover = try XCTUnwrap(items.first)
+            XCTAssertEqual(cover.attachmentSummaries?.map(\.kind), ["video", "image", "audio"])
+            XCTAssertEqual(cover.primaryVideoAttachment?.stableID, items.first(where: { $0.type == "video" })?.stableID)
+        }
+    }
+
+    func testMegaFolderMarkerDoesNotPersistTheShareKeyOrOfferFakeVideo() throws {
+        let link = "https://mega.nz/folder/AbCd1234#abcdefghijklmnopqrstuv"
+        let legacy = "https://mega.co.nz/#F!AbCd1234!abcdefghijklmnopqrstuv"
+        let body = "<a href=\"\(link)\">Shared folder</a> \(legacy) \(link)"
+        XCTAssertEqual(NativeProviderAPI.megaFolderURLs(in: body).count, 1, "Modern and legacy spellings of the same share must not duplicate it")
+        XCTAssertTrue(NativeProviderAPI.megaFolderURLs(in: "https://mega.nz.evil.test/folder/AbCd1234#abcdefghijklmnopqrstuv").isEmpty)
+        XCTAssertTrue(NativeProviderAPI.megaFolderURLs(in: "https://mega.nz/folder/AbCd1234").isEmpty)
+        var row: [String: Any] = ["id": "110", "service": "fanbox", "user": "42",
+                                  "title": "Media folder", "content": body]
+        let cloud = try XCTUnwrap(NativeProviderAPI.archiveItems(row, provider: .pawchive).first)
+        XCTAssertEqual(cloud.type, "cloud")
+        XCTAssertTrue(cloud.mediaUrl.isEmpty)
+        XCTAssertFalse(cloud.isImmersiveMedia)
+        XCTAssertEqual(cloud.linkedMediaGroupID, "pawchive:fanbox:42:110")
+        XCTAssertTrue(NativeProviderAPI.archiveItems(row, provider: .pawchive, immersive: true).isEmpty)
+        row["file"] = ["name": "cover.jpg", "path": "/ab/cd.jpg"]
+        let cover = try XCTUnwrap(NativeProviderAPI.archiveItems(row, provider: .pawchive).first)
+        XCTAssertEqual(cover.type, "image")
+        XCTAssertEqual(cover.hasMegaFolder, true)
+        XCTAssertEqual(cover.linkedMediaGroupID, cloud.linkedMediaGroupID)
+        let encoded = try JSONEncoder().encode(cover)
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("abcdefghijklmnopqrstuv"))
+        XCTAssertEqual(try JSONDecoder().decode(Post.self, from: encoded).hasMegaFolder, true)
+    }
+
+    func testMegaShareDetectionSupportsEscapedFileAndSelectedFolderLinks() throws {
+        // Synthetic credentials, never contact MEGA in a parser test.
+        let key = String(repeating: "A", count: 43)
+        let file = "https://mega.nz/file/AbCd1234#\(key)"
+        let legacy = "https://mega.co.nz/#!AbCd1234!\(key)"
+        let selected = "https://mega.nz/folder/AbCd1234&#35;abcdefghijklmnopqrstuv/file/QrSt5678"
+        let links = MegaShareLink.links(in: "<a href=\"\(file)\">Clip</a> \(legacy) \(selected)")
+        XCTAssertEqual(links.count, 2)
+        XCTAssertEqual(links.first?.kind, .file)
+        XCTAssertEqual(links.last?.selectedHandle, "QrSt5678")
+        XCTAssertEqual(links.last?.selectedKind, .file)
+        XCTAssertEqual(links.last?.url.absoluteString, "https://mega.nz/folder/AbCd1234#abcdefghijklmnopqrstuv")
+        XCTAssertTrue(MegaShareLink.links(in: "https://mega.nz.evil.test/file/AbCd1234#\(key)").isEmpty)
+        XCTAssertTrue(MegaShareLink.links(in: "https://mega.nz/file/AbCd1234#short").isEmpty)
+        XCTAssertTrue(MegaShareLink.links(in: "\(file)extra").isEmpty)
+
+        let row: [String: Any] = ["id": "110", "service": "fanbox", "user": "42",
+            "title": "Play fixture", "file": ["name": "cover.jpg", "path": "/ab/cd.jpg"]]
+        let payload: [String: Any] = ["post": row, "attachments": [["url": file]]]
+        XCTAssertEqual(NativeProviderAPI.archiveMegaLinks(payload).first?.kind, .file)
+        let cover = try XCTUnwrap(NativeProviderAPI.archiveItems(payload, provider: .pawchive).first)
+        XCTAssertEqual(cover.hasMegaFolder, true)
+        XCTAssertEqual(cover.type, "image")
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(cover), as: UTF8.self).contains(key))
+    }
+
     func testArchiveCreatorDisplayNameUsesExactIdentityWithoutChangingSearchRoute() async throws {
         let (api, session) = client(); defer { session.invalidateAndCancel() }
         NativeProviderProtocol.log.reset()
@@ -961,6 +1047,9 @@ final class NativeProviderAPITests: XCTestCase {
             let attachment = try XCTUnwrap(cover.attachmentSummaries?.first(where: { $0.kind == "audio" }))
             XCTAssertEqual(attachment.id, sound.stableID)
             XCTAssertEqual(cover.audioAttachment(attachment)?.mediaUrl, sound.mediaUrl)
+            let videoAttachment = try XCTUnwrap(cover.attachmentSummaries?.first(where: { $0.kind == "video" }))
+            XCTAssertEqual(cover.videoAttachment(videoAttachment)?.mediaUrl, page.items[1].mediaUrl)
+            XCTAssertEqual(cover.videoAttachment(videoAttachment)?.stableID, page.items[1].stableID)
             let resolved = try await api.resolveMedia(page.items[1])
             XCTAssertTrue(resolved.mediaUrl.hasSuffix("/ab/ef.mp4"))
             let comments = try await api.comments(page.items[0])
@@ -1016,6 +1105,26 @@ final class NativeProviderAPITests: XCTestCase {
         }
         let invalid = ArchiveCreator(name: "Invalid", service: "../", id: "42", favorites: 0)
         XCTAssertNil(invalid.avatarURL(for: .kemono))
+    }
+
+    func testWrappedCoomerPostWithNullUserRetainsExactCreator() {
+        let row: [String: Any] = ["id": "p1", "service": "onlyfans", "user": NSNull(),
+                                  "user_id": "demo", "file": ["name": "demo.jpg", "path": "/ab/demo.jpg"]]
+        let payload: [String: Any] = ["post": row]
+        XCTAssertTrue(NativeProviderAPI.archiveRowMatchesCreator(payload, service: "onlyfans", id: "demo"))
+        XCTAssertFalse(NativeProviderAPI.archiveRowMatchesCreator(payload, service: "onlyfans", id: "other"))
+        XCTAssertEqual(NativeProviderAPI.archiveItems(payload, provider: .coomer).first?.archiveCreatorReference,
+                       "creator:onlyfans:demo")
+    }
+
+    func testCoomerReturnBeforePredictionsUsesCreatorRoute() async throws {
+        let (api, session) = client(); defer { session.invalidateAndCancel() }
+        NativeProviderProtocol.log.reset()
+        let page = try await api.posts(provider: .coomer,
+            query: QueryParser.parse("fixture_artist"), page: 1)
+        XCTAssertFalse(page.items.isEmpty)
+        XCTAssertTrue(page.items.allSatisfy { $0.archiveCreatorReference == "creator:fanbox:42" })
+        XCTAssertEqual(NativeProviderProtocol.log.snapshot().last?.url?.path, "/api/v1/fanbox/user/42/posts")
     }
 
     func testTypedArchiveArtistSearchUsesExactCreatorNotTitleSearch() async throws {
@@ -1180,6 +1289,258 @@ final class NativeProviderAPITests: XCTestCase {
         var foreignPage = post
         foreignPage.pageUrl = "https://kemono.cr/patreon/user/42/post/100"
         XCTAssertNil(NativeProviderAPI.archivePostRoute(foreignPage))
+    }
+
+    func testDeniedArchiveDirectoryUsesOnlyObservedNamesAndDoesNotRetryWhileTyping() async throws {
+        DeniedArchiveDirectoryProtocol.log.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [DeniedArchiveDirectoryProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let api = QuicktickAPIClient(baseURL: nil, session: session)
+        let row: [String: Any] = ["id": "p1", "service": "fanbox", "user": "42",
+            "artist": "Fixture Artist", "file": ["name": "picture.jpg", "path": "/ab/cd.jpg"]]
+        let known = NativeProviderAPI.archiveItems(row, provider: .coomer)
+        let foreign = NativeProviderAPI.archiveItems(row, provider: .kemono)
+        let first = try await api.archiveArtistLookup(provider: .coomer, query: "fixture", knownPosts: known + foreign)
+        XCTAssertEqual(first.values.map(\.value), ["creator:fanbox:42"])
+        XCTAssertNil(first.values.first?.avatarURL)
+        XCTAssertTrue(first.warning?.contains("403") == true)
+        let second = try await api.archiveArtistLookup(provider: .coomer, query: "fixture ar", knownPosts: foreign)
+        XCTAssertEqual(second.values.map(\.value), ["creator:fanbox:42"], "Previously observed names survive later searches")
+        XCTAssertTrue(second.warning?.contains("403") == true)
+        XCTAssertEqual(DeniedArchiveDirectoryProtocol.log.snapshot().compactMap { $0.url?.path }, ["/api/v1/creators"])
+    }
+
+    func testAuthorizedArtistDirectoryImportUsesLocalIndexWithoutNetwork() async throws {
+        DeniedArchiveDirectoryProtocol.log.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [DeniedArchiveDirectoryProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let api = QuicktickAPIClient(baseURL: nil, session: session)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let json = #"{"creators":[{"name":"Studio Fixture","service":"fanbox","id":"42","favorited":5},{"name":"Duplicate","service":"fanbox","id":"42"},{"name":"Invalid","service":"fanbox","id":"../unsafe"}]}"#
+        try Data(json.utf8).write(to: url)
+        let count = try await api.importArchiveArtistIndex(provider: .coomer, file: url)
+        XCTAssertEqual(count, 1)
+        let indexCount = await api.archiveArtistIndexCount(provider: .coomer)
+        XCTAssertEqual(indexCount, 1)
+        let result = try await api.archiveArtistLookup(provider: .coomer, query: "studio", knownPosts: [])
+        XCTAssertEqual(result.values.map(\.value), ["creator:fanbox:42"])
+        XCTAssertNil(result.warning)
+        XCTAssertNil(result.values.first?.avatarURL)
+        XCTAssertTrue(DeniedArchiveDirectoryProtocol.log.snapshot().isEmpty)
+        let otherProviderCount = await api.archiveArtistIndexCount(provider: .kemono)
+        XCTAssertEqual(otherProviderCount, 0)
+        try await api.addArchiveArtist(provider: .coomer,
+            profileURL: "https://coomer.st/fanbox/user/51", name: "Second Studio")
+        let manual = try await api.archiveArtistLookup(provider: .coomer, query: "second studio", knownPosts: [])
+        XCTAssertEqual(manual.values.first?.value, "creator:fanbox:51")
+        do {
+            try await api.addArchiveArtist(provider: .coomer,
+                profileURL: "https://example.invalid/fanbox/user/51", name: "Foreign")
+            XCTFail("Foreign profile URLs must be rejected")
+        } catch { }
+    }
+
+    func testCoomerWebDirectoryMergesPagesAndSearchesWithoutLiveAccess() async throws {
+        DeniedArchiveDirectoryProtocol.log.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [DeniedArchiveDirectoryProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let api = QuicktickAPIClient(baseURL: nil, session: session)
+        let unavailable = try await api.archiveArtistLookup(provider: .coomer, query: "angel", knownPosts: [])
+        XCTAssertNotNil(unavailable.warning)
+        let first = Data(#"[{"name":"Angel Studio","service":"onlyfans","id":"123"},{"name":"Duplicate","service":"onlyfans","id":"123"},{"name":"Invalid","service":"fanbox","id":"../invalid"}]"#.utf8)
+        let next = Data(#"[{"name":"Duplicate","service":"onlyfans","id":"123"},{"name":"Angel Two","service":"fansly","id":"123"}]"#.utf8)
+        let one = try await api.collectCoomerArtists(first, from: CoomerDirectory.url)
+        let two = try await api.collectCoomerArtists(next, from: XCTUnwrap(URL(string: "https://coomer.st/artists?o=50")))
+        let repeatCount = try await api.collectCoomerArtists(first, from: CoomerDirectory.url)
+        XCTAssertEqual([one, two, repeatCount], [1, 1, 0])
+        let lookup = try await api.archiveArtistLookup(provider: .coomer, query: "angel", knownPosts: [])
+        XCTAssertNil(lookup.warning)
+        XCTAssertEqual(Set(lookup.values.map(\.value)), ["creator:onlyfans:123", "creator:fansly:123"])
+        XCTAssertTrue(lookup.values.contains { $0.label.contains("Angel Studio") })
+        let other = await api.archiveArtistIndexCount(provider: .kemono)
+        XCTAssertEqual(other, 0)
+        XCTAssertEqual(DeniedArchiveDirectoryProtocol.log.snapshot().count, 1)
+    }
+
+    func testCoomerDirectoryRequiresAnExactFirstPartyDirectoryPage() throws {
+        XCTAssertTrue(CoomerDirectory.allows(try XCTUnwrap(URL(string: "https://coomer.st/artists/?q=studio"))))
+        for raw in ["https://coomer.st.example.org/artists", "https://coomer.st/posts",
+                    "https://user@coomer.st/artists", "https://coomer.st:9443/artists", "http://coomer.st/artists"] {
+            XCTAssertFalse(CoomerDirectory.allows(try XCTUnwrap(URL(string: raw))))
+        }
+    }
+
+    @MainActor func testMegaSessionStartsWithoutRegistrationAndHasIsolatedWritableStorage() throws {
+        let first = try MegaSessionDirectory()
+        let second = try MegaSessionDirectory()
+        XCTAssertNotEqual(first.url, second.url)
+        let marker = first.url.appendingPathComponent("probe")
+        try Data([1]).write(to: marker)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: second.url.appendingPathComponent("probe").path))
+        _ = try first.makeSDK()
+    }
+
+    func testLinkedMediaSwipeMovesOnlyOnePageAndIgnoresVerticalScroll() {
+        XCTAssertEqual(MegaGalleryStep.destination(index: 1, count: 250, translation: CGSize(width: -300, height: 10)), 2)
+        XCTAssertEqual(MegaGalleryStep.destination(index: 1, count: 3, translation: CGSize(width: 65, height: 0)), 0)
+        XCTAssertNil(MegaGalleryStep.destination(index: 1, count: 3, translation: CGSize(width: 60, height: 90)))
+        XCTAssertNil(MegaGalleryStep.destination(index: 0, count: 1, translation: CGSize(width: -120, height: 0)))
+    }
+
+    func testListingLinkIsScopedToOnePostOneUseAndExpires() throws {
+        let cache = RecentMegaLinks()
+        let link = try XCTUnwrap(MegaShareLink.links(in: "https://mega.nz/folder/AbCd1234#abcdefghijklmnopqrstuv").first)
+        let now = Date()
+        cache.remember([link], group: "a", now: now)
+        XCTAssertNil(cache.take("b", now: now))
+        XCTAssertEqual(cache.take("a", now: now), [link])
+        XCTAssertNil(cache.take("a", now: now))
+        cache.remember([link], group: "a", now: now)
+        XCTAssertNil(cache.take("a", now: now.addingTimeInterval(121)))
+    }
+
+    func testCoomerDirectProfileAndNameSearchAreScopedToDirectory() throws {
+        XCTAssertEqual(CoomerDirectory.profileReference(" https://coomer.st/onlyfans/user/studio_1/?from=artists "),
+                       "creator:onlyfans:studio_1")
+        for invalid in ["https://coomer.st.evil.test/fansly/user/2", "http://coomer.st/fansly/user/2",
+                        "https://coomer.st/fansly/user/2/post/3", "https://coomer.st/fansly/user/2%2F3"] {
+            XCTAssertNil(CoomerDirectory.profileReference(invalid))
+        }
+        let page = CoomerDirectory.searchPage("artist:Studio & Co")
+        XCTAssertTrue(CoomerDirectory.allows(page))
+        XCTAssertEqual(URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems?.first?.value, "Studio & Co")
+        XCTAssertEqual(CoomerDirectory.searchPage("https://other.example/secret"), CoomerDirectory.url)
+    }
+
+    func testDownloadSelectsAdvertisedHanimeFileAndKeepsPlaybackOrder() throws {
+        let hls = try XCTUnwrap(URL(string: "https://hanime.tv/hls/fixture"))
+        let mp4 = try XCTUnwrap(URL(string: "https://cdn.hanime.tv/videos/episode.mp4"))
+        let other = try XCTUnwrap(URL(string: "https://example.invalid/episode.mp4"))
+        let sources = [other, hls, hls, mp4]
+        XCTAssertEqual(try NativeProviderAPI.hanimeSource(sources, variant: 0, forDownload: true), mp4)
+        XCTAssertEqual(try NativeProviderAPI.hanimeSource(sources, variant: 1, forDownload: true), hls)
+        XCTAssertEqual(try NativeProviderAPI.hanimeSource(sources, variant: 0, forDownload: false), hls)
+        XCTAssertThrowsError(try NativeProviderAPI.hanimeSource([other], variant: 0, forDownload: true))
+    }
+
+    func testHomeLandscapePlayerFitsBetweenNavigationAndDock() throws {
+        let space = VideoCardGeometry.homeViewport(CGSize(width: 680, height: 338))
+        let size = try XCTUnwrap(VideoCardGeometry.fit(CGSize(width: 320, height: 180), inside: space))
+        XCTAssertLessThanOrEqual(size.height, 260)
+        XCTAssertEqual(size.width / size.height, 16.0 / 9, accuracy: 0.001)
+    }
+
+    func testMegaFetchSuccessWithInvalidKeyIsNotAnEmptyFolder() {
+        XCTAssertNoThrow(try MegaGalleryFailure.validateFolderFetch(invalidKey: false))
+        XCTAssertThrowsError(try MegaGalleryFailure.validateFolderFetch(invalidKey: true)) { error in
+            guard let failure = error as? MegaGalleryFailure, case .invalidDecryptionKey = failure else {
+                return XCTFail("Expected the invalid folder-key failure, got \(error)")
+            }
+        }
+    }
+
+    func testMegaScanQueueVisitsRootThenNestedFilesAndHonorsLimit() {
+        let contents = ["root": ["folder", "root.mp4"], "folder": ["nested.mp4", "extra.mp4"]]
+        var queue = MegaScanQueue(root: "root", limit: 5)
+        var order: [String] = []
+        while let node = queue.next() {
+            order.append(node)
+            for child in contents[node] ?? [] { XCTAssertTrue(queue.append(child)) }
+        }
+        XCTAssertEqual(order, ["root", "folder", "root.mp4", "nested.mp4", "extra.mp4"])
+        XCTAssertFalse(queue.hasPending)
+        XCTAssertEqual(queue.remainingCapacity, 0)
+        XCTAssertFalse(queue.append("not-scanned.mp4"))
+    }
+
+    func testMegaFolderReportDistinguishesReadableFilesAndIncompleteScans() {
+        var report = MegaFolderScanReport()
+        report.folders = 2
+        XCTAssertTrue(report.emptyMessage.contains("no visible files"))
+        let mp4 = report.media(name: "clip.MP4  ", size: 4_096, decrypted: true)
+        XCTAssertEqual(mp4?.kind, "video")
+        XCTAssertEqual(mp4?.ext, "mp4")
+        XCTAssertNil(report.media(name: nil, size: 4096, decrypted: false))
+        XCTAssertNil(report.media(name: "archive.zip", size: 4096, decrypted: true))
+        XCTAssertNil(report.media(name: "cover.png", size: 31 * 1024 * 1024, decrypted: true))
+        XCTAssertEqual(report.files, 4)
+        XCTAssertEqual(report.unreadable, 1)
+        XCTAssertEqual(report.unsupported, 1)
+        XCTAssertEqual(report.limited, 1)
+        XCTAssertTrue(report.emptyMessage.contains("could not be read"))
+        report.truncated = true
+        XCTAssertTrue(report.emptyMessage.contains("safety limit"))
+    }
+
+    func testVideoCardGeometryPreservesActualPresentationSize() throws {
+        let viewport = CGSize(width: 390, height: 640)
+        for native in [CGSize(width: 1920, height: 1080), CGSize(width: 1080, height: 1920),
+                       CGSize(width: 720, height: 720)] {
+            let fitted = try XCTUnwrap(VideoCardGeometry.fit(native, inside: viewport))
+            XCTAssertLessThanOrEqual(fitted.width, viewport.width + 0.01)
+            XCTAssertLessThanOrEqual(fitted.height, viewport.height + 0.01)
+            XCTAssertEqual(fitted.width / fitted.height, native.width / native.height, accuracy: 0.001)
+        }
+        XCTAssertNil(VideoCardGeometry.fit(.zero, inside: viewport))
+    }
+
+    func testPawchiveCoverSelectsExactVideoRatherThanAudioOrPoster() throws {
+        let payload: [String: Any] = ["id": "p1", "service": "fanbox", "user": "42",
+            "file": ["name": "cover.jpg", "path": "/ab/cover.jpg"],
+            "attachments": [["name": "sound.wav", "path": "/ab/sound.wav"],
+                            ["name": "clip.mp4", "path": "/ab/clip.mp4"]]]
+        let posts = NativeProviderAPI.archiveItems(payload, provider: .pawchive)
+        let cover = try XCTUnwrap(posts.first(where: { $0.type == "image" }))
+        let video = try XCTUnwrap(posts.first(where: { $0.type == "video" }))
+        XCTAssertEqual(cover.automaticPreviewVideo?.stableID, video.stableID)
+        XCTAssertEqual(cover.automaticPreviewVideo?.mediaUrl, video.mediaUrl)
+        XCTAssertNil(video.automaticPreviewVideo)
+    }
+
+    func testMegaTraversalTreatsPublicRootAndFolderAsContainers() {
+        // MEGANodeType: file=0, folder=1, root=2, incoming=3, rubbish=4.
+        XCTAssertFalse(MegaGalleryItem.isTraversalContainer(0))
+        XCTAssertTrue(MegaGalleryItem.isTraversalContainer(1))
+        XCTAssertTrue(MegaGalleryItem.isTraversalContainer(2))
+        XCTAssertFalse(MegaGalleryItem.isTraversalContainer(3))
+        XCTAssertFalse(MegaGalleryItem.isTraversalContainer(4))
+        XCTAssertFalse(MegaGalleryItem.isTraversalContainer(-1))
+    }
+
+    func testLinkedMediaRecognizesCandidateVideoContainersWithoutTreatingArchivesAsVideo() {
+        for ext in ["mp4", "mov", "m4v", "webm", "mkv", "avi", "3gp"] {
+            XCTAssertEqual(MegaGalleryItem.kind(for: ext), "video")
+        }
+        XCTAssertEqual(MegaGalleryItem.kind(for: "wav"), "audio")
+        XCTAssertNil(MegaGalleryItem.kind(for: "zip"))
+        XCTAssertNil(MegaGalleryItem.kind(for: "txt"))
+    }
+
+    func testArchiveDetailIncludesOuterOriginalsButNotPreviewOnlyFiles() throws {
+        let row: [String: Any] = [
+            "post": ["id": "p1", "service": "fanbox", "user": "42",
+                     "file": ["name": "cover.jpg", "path": "/ab/cover.jpg"]],
+            "attachments": [
+                ["path": "/data/ab/cover.jpg", "server": "n2.coomer.st"],
+                ["name": "clip.mp4", "path": "/ab/clip.mp4", "server": "n2.coomer.st"],
+                ["name": "sound.wav", "path": "/ab/sound.wav", "server": "https://n2.coomer.st"]
+            ],
+            "previews": [["name": "preview.jpg", "path": "/ab/preview.jpg"]]
+        ]
+        let posts = NativeProviderAPI.archiveItems(row, provider: .coomer)
+        XCTAssertEqual(posts.map(\.type), ["image", "video", "audio"])
+        let cover = try XCTUnwrap(posts.first)
+        XCTAssertEqual(cover.primaryVideoAttachment?.mediaUrl, "https://n2.coomer.st/data/ab/clip.mp4")
+        XCTAssertEqual(cover.primaryAudioAttachment?.mediaUrl, "https://n2.coomer.st/data/ab/sound.wav")
+        XCTAssertFalse(posts.contains { $0.mediaUrl.contains("preview.jpg") })
+        XCTAssertEqual(posts.map(\.stableID), ["coomer:fanbox:42:p1:0", "coomer:fanbox:42:p1:1", "coomer:fanbox:42:p1:2"])
     }
 
     func testArchiveDetailResolvesSelectedImageVideoAndAudioOnAdvertisedServer() async throws {

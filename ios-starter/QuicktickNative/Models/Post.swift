@@ -25,6 +25,70 @@ struct PostAttachmentSummary: Codable, Identifiable, Hashable, Sendable {
     var mediaURL: String? = nil
 }
 
+/// A complete, authorized MEGA share link. Deliberately not Codable: share keys
+/// and local streaming URLs must never enter a persisted post or download.
+struct MegaShareLink: Hashable, Sendable {
+    enum Kind: String, Hashable, Sendable { case folder, file }
+    let kind: Kind
+    let url: URL
+    let selectedKind: Kind?
+    let selectedHandle: String?
+
+    private static let expression = try! NSRegularExpression(
+        pattern: #"(?i)https://(?:www\.)?mega\.(?:nz|co\.nz)/(?:folder/[A-Za-z0-9_-]{8}#[A-Za-z0-9_-]{22}(?:/(?:folder|file)/[A-Za-z0-9_-]{8})?|file/[A-Za-z0-9_-]{8}#[A-Za-z0-9_-]{43}|#F![A-Za-z0-9_-]{8}![A-Za-z0-9_-]{22}|#![A-Za-z0-9_-]{8}![A-Za-z0-9_-]{43})(?![A-Za-z0-9_/?#%!-])"#)
+
+    static func links(in raw: String) -> [Self] {
+        // Decode only link separators used by HTML/URL escaping. Do not fetch
+        // arbitrary hyperlinks, execute markup, or follow redirects.
+        var body = String(raw.prefix(65_536))
+        guard body.range(of: "mega.", options: .caseInsensitive) != nil else { return [] }
+        for (escaped, plain) in [
+            ("&amp;", "&"), ("&#35;", "#"), ("&#x23;", "#"), ("&num;", "#"),
+            ("&#33;", "!"), ("&#x21;", "!"), ("&#47;", "/"), ("&#x2f;", "/"),
+            ("%23", "#"), ("%21", "!"), ("%2f", "/")
+        ] {
+            body = body.replacingOccurrences(of: escaped, with: plain, options: .caseInsensitive)
+        }
+        var seen = Set<Self>()
+        var result: [Self] = []
+        for match in expression.matches(in: body, range: NSRange(body.startIndex..., in: body)).prefix(40) {
+            guard let range = Range(match.range, in: body),
+                  let components = URLComponents(string: String(body[range])),
+                  components.scheme?.lowercased() == "https",
+                  ["mega.nz", "www.mega.nz", "mega.co.nz", "www.mega.co.nz"].contains(components.host?.lowercased() ?? ""),
+                  components.user == nil, components.password == nil, components.port == nil,
+                  components.query == nil, let fragment = components.fragment else { continue }
+            let segments = components.path.split(separator: "/").map(String.init)
+            let kind: Kind
+            let handle: String
+            let key: String
+            var selectedKind: Kind?
+            var selectedHandle: String?
+            if segments.count == 2, let current = Kind(rawValue: segments[0].lowercased()) {
+                kind = current; handle = segments[1]
+                let parts = fragment.split(separator: "/").map(String.init)
+                guard let first = parts.first else { continue }
+                key = first
+                if parts.count == 3, current == .folder {
+                    guard let selection = Kind(rawValue: parts[1].lowercased()) else { continue }
+                    selectedKind = selection; selectedHandle = parts[2]
+                } else if parts.count != 1 { continue }
+            } else if segments.isEmpty {
+                let parts = fragment.components(separatedBy: "!")
+                guard parts.count == 3, parts[0].lowercased() == "f" || parts[0].isEmpty else { continue }
+                kind = parts[0].isEmpty ? .file : .folder
+                handle = parts[1]; key = parts[2]
+            } else { continue }
+            guard handle.count == 8, key.count == (kind == .folder ? 22 : 43),
+                  let url = URL(string: "https://mega.nz/\(kind.rawValue)/\(handle)#\(key)") else { continue }
+            let link = Self(kind: kind, url: url, selectedKind: selectedKind, selectedHandle: selectedHandle)
+            if seen.insert(link).inserted { result.append(link) }
+            if result.count == 20 { break }
+        }
+        return result
+    }
+}
+
 struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
     let key: String
     let id: String
@@ -39,6 +103,14 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
     var type: String = ""
     var embedUrl: String? = nil
     var attachmentSummaries: [PostAttachmentSummary]? = nil
+    /// Legacy field name: marks a shared MEGA folder or file, never its link/key.
+    var hasMegaFolder: Bool? = nil
+
+    var linkedMediaGroupID: String? {
+        guard hasMegaFolder == true, let route = NativeProviderAPI.archivePostRoute(self),
+              let provider = providerKey else { return nil }
+        return "\(provider.rawValue):\(route.service):\(route.user):\(route.id)"
+    }
     /// Optional provider-advertised native-compatible playback alternative.
     /// Keep mediaUrl as the original for downloads and sharing.
     var nativeVideoURL: String? = nil
@@ -105,8 +177,31 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
         return copy
     }
 
+    var primaryVideoAttachment: Post? {
+        (attachmentSummaries ?? []).compactMap { videoAttachment($0) }.first
+    }
+
+    /// A preview is an alternate presentation of its exact video sibling,
+    /// not an unrelated video to start while scrolling. Keep audio-only
+    /// cards and all other providers on their existing playback behavior.
+    var automaticPreviewVideo: Post? {
+        guard providerKey == .pawchive, ["image", "gif"].contains(type.lowercased()) else { return nil }
+        return primaryVideoAttachment
+    }
+
     func audioAttachment(_ attachment: PostAttachmentSummary) -> Post? {
-        guard attachment.kind.lowercased() == "audio", attachment.id != stableID,
+        guard attachment.kind.lowercased() == "audio" else { return nil }
+        return playableAttachment(attachment)
+    }
+
+    func videoAttachment(_ attachment: PostAttachmentSummary) -> Post? {
+        guard attachment.kind.lowercased() == "video" else { return nil }
+        return playableAttachment(attachment)
+    }
+
+    func playableAttachment(_ attachment: PostAttachmentSummary) -> Post? {
+        let kind = attachment.kind.lowercased()
+        guard ["audio", "video"].contains(kind), attachment.id != stableID,
               let group = attachmentGroup, Self.attachmentGroup(for: attachment.id) == group else { return nil }
         let offline = URL(string: mediaUrl)?.isFileURL == true
         let address = attachment.mediaURL ?? ""
@@ -114,10 +209,12 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
             guard let url = URL(string: address), url.isFileURL,
                   FileManager.default.fileExists(atPath: url.path) else { return nil }
         } else if !address.isEmpty {
-            guard let url = URL(string: address), url.scheme == "https" else { return nil }
-        }
+            guard let provider = providerKey,
+                  NativeProviderAPI.archiveMediaURL(path: address, provider: provider) != nil else { return nil }
+        } else if NativeProviderAPI.archivePostRoute(self) == nil { return nil }
         var result = Post(key: attachment.id, id: id, provider: provider, tags: tags,
-                          mediaUrl: address, pageUrl: offline ? "" : pageUrl, type: "audio")
+                          mediaUrl: address, previewUrl: cardPreviewURL, thumbUrl: thumbUrl,
+                          pageUrl: offline ? "" : pageUrl, type: kind)
         result.caption = attachment.name
         result.creator = creator
         result.category = category
@@ -264,7 +361,7 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case key, id, provider, score, tags, mediaUrl, previewUrl, thumbUrl, pageUrl, type, embedUrl, width, height, caption, creator, category, createdAt
-        case seriesID, seriesTitle, seriesPosterURL, episodePosterURL, episodeCoverURL, attachmentSummaries, contentRating, nativeVideoURL
+        case seriesID, seriesTitle, seriesPosterURL, episodePosterURL, episodeCoverURL, attachmentSummaries, contentRating, nativeVideoURL, hasMegaFolder
     }
 
     init(key: String, id: String, provider: String, score: Double = 0, tags: [String] = [], mediaUrl: String = "", previewUrl: String = "", thumbUrl: String = "", pageUrl: String = "", type: String = "", embedUrl: String? = nil) {
@@ -289,6 +386,7 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
         embedUrl = try c.decodeIfPresent(String.self, forKey: .embedUrl)
         attachmentSummaries = try? c.decode([PostAttachmentSummary].self, forKey: .attachmentSummaries)
         nativeVideoURL = try? c.decode(String.self, forKey: .nativeVideoURL)
+        hasMegaFolder = try? c.decode(Bool.self, forKey: .hasMegaFolder)
         width = try? c.decode(Double.self, forKey: .width); height = try? c.decode(Double.self, forKey: .height)
         caption = try? c.decode(String.self, forKey: .caption); creator = try? c.decode(String.self, forKey: .creator); category = try? c.decode(String.self, forKey: .category); createdAt = try? c.decode(Double.self, forKey: .createdAt)
         seriesID = try? c.decode(String.self, forKey: .seriesID)

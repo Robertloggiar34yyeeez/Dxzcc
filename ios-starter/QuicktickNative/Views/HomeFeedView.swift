@@ -52,12 +52,32 @@ enum HomePaginationPolicy {
 }
 
 private struct HomeAttachmentDisclosure: View {
-    let attachments: [PostAttachmentSummary]
+    let initial: [PostAttachmentSummary]
+    @State private var details: [Post] = []
+    @State private var links: [URL] = []
+    @State private var selectedImage: Post?
+    @State private var loading = false
+    @State private var failed = false
+    private var attachments: [PostAttachmentSummary] {
+        var rows = initial
+        var ids = Set(rows.map(\.id))
+        for item in details where item.stableID != post.stableID && !item.mediaUrl.isEmpty {
+            if ids.insert(item.stableID).inserted {
+                let name = URL(string: item.mediaUrl)?.lastPathComponent ?? item.type
+                rows.append(PostAttachmentSummary(id: item.stableID, name: name, kind: item.type, mediaURL: item.mediaUrl))
+            }
+        }
+        for row in details.flatMap({ $0.attachmentSummaries ?? [] }) where row.id != post.stableID {
+            if ids.insert(row.id).inserted { rows.append(row) }
+        }
+        return rows
+    }
     let post: Post
     let original: URL
     let reveal: (String) -> Bool
     @EnvironmentObject private var store: AppStore
     @State private var expanded = false
+    @State private var selectedVideo: Post?
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -65,7 +85,7 @@ private struct HomeAttachmentDisclosure: View {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(attachments) { attachment in
                     if attachment.kind.lowercased() == "audio" {
-                        if let audio = post.audioAttachment(attachment) {
+                        if let audio = post.audioAttachment(attachment) ?? details.first(where: { $0.stableID == attachment.id && $0.isAudio }) {
                             // Older cached summaries have no URL. A loaded sibling
                             // preserves the exact file; otherwise resolve by its key.
                             let sibling = audio.mediaUrl.isEmpty
@@ -77,9 +97,36 @@ private struct HomeAttachmentDisclosure: View {
                             Label("Audio unavailable", systemImage: "exclamationmark.circle")
                                 .font(.caption).foregroundStyle(AppTheme.secondaryLabel)
                         }
+                    } else if attachment.kind.lowercased() == "video" {
+                        if let video = post.videoAttachment(attachment) ?? details.first(where: { $0.stableID == attachment.id && $0.type == "video" }) {
+                            Button {
+                                selectedVideo = video.mediaUrl.isEmpty
+                                    ? (store.postForID(video.stableID) ?? video) : video
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "play.rectangle")
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(attachment.name).lineLimit(2)
+                                        Text("VIDEO").font(.caption).foregroundStyle(AppTheme.secondaryLabel)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "play.fill")
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                                .accessibilityIdentifier("attachment-video-\(attachment.id)")
+                        } else {
+                            Label("Video unavailable", systemImage: "exclamationmark.circle")
+                                .font(.caption).foregroundStyle(AppTheme.secondaryLabel)
+                        }
                     } else {
                         Button {
-                            if !reveal(attachment.id) { openURL(original) }
+                            if let image = (details + store.posts).first(where: {
+                                $0.stableID == attachment.id && ["image", "gif"].contains($0.type)
+                            }) {
+                                selectedImage = image
+                            } else if !reveal(attachment.id) { openURL(original) }
                         } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: "doc")
@@ -96,18 +143,45 @@ private struct HomeAttachmentDisclosure: View {
                         .buttonStyle(.plain)
                     }
                 }
+                if loading { ProgressView() }
+                if failed { Text("Couldn’t refresh files. Open the original post for the full list.").font(.caption) }
+                ForEach(links, id: \.self) { url in
+                    Link(destination: url) {
+                        Label(url.host ?? "External link", systemImage: "arrow.up.right.square")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                }
                 Link("Open original post", destination: original)
                     .font(.caption)
             }
             .padding(.top, 8)
         } label: {
-            Label("Attachments (\(attachments.count))", systemImage: "paperclip")
+            Label(attachments.isEmpty ? "Open post & links" : "Attachments (\(attachments.count))", systemImage: "paperclip")
                 .font(.subheadline.weight(.semibold))
         }
         .padding(12)
         .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12))
         .padding(.horizontal, 12)
         .accessibilityIdentifier("post-attachment-disclosure")
+        .task(id: expanded) {
+            guard expanded, post.providerKey == .pawchive || post.providerKey == .coomer else { return }
+            loading = true
+            failed = false
+            defer { loading = false }
+            do {
+                let response = try await QuicktickAPIClient().archiveExtras(for: post)
+                try Task.checkCancellation()
+                details = response.0
+                links = response.1
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+        .fullScreenCover(item: $selectedImage) { item in
+            FullComicView(url: item.mediaUrl, previewURL: item.cardPreviewURL, sourcePost: item)
+        }
+        .fullScreenCover(item: $selectedVideo) { video in
+            ArchiveAttachedVideoView(post: video, offline: false, audio: store.audio)
+                .environmentObject(store)
+        }
     }
 }
 
@@ -414,6 +488,10 @@ struct HomeFeedView: View {
                 }
                 ForEach(store.posts, id: \.stableID) { post in
                     VStack(alignment: .leading, spacing: 8) {
+                        if post.type == "source" {
+                            Label(post.caption?.isEmpty == false ? (post.caption ?? "") : "Original post", systemImage: "doc.text")
+                                .font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding()
+                        } else {
                         PostCardView(post: post, available: CGSize(width: max(1, min(AppTheme.feedWidth, viewport.size.width) - cardInset * 2), height: viewport.size.height),
                                      onOpenFullImage: {
                             // Keep the cover alive even when a sort/refresh swaps
@@ -423,10 +501,11 @@ struct HomeFeedView: View {
                                 url: post.mediaUrl.isEmpty ? post.cardPreviewURL : post.mediaUrl,
                                 previewURL: post.cardPreviewURL, sourcePost: post)
                         })
-                        if let attachments = post.attachmentSummaries, !attachments.isEmpty,
+                        }
+                        if post.providerKey == .pawchive || post.providerKey == .coomer || post.attachmentSummaries?.isEmpty == false,
                            NativeProviderAPI.archivePostRoute(post) != nil,
                            let original = URL(string: post.pageUrl) {
-                            HomeAttachmentDisclosure(attachments: attachments, post: post, original: original) { id in
+                            HomeAttachmentDisclosure(initial: post.attachmentSummaries ?? [], post: post, original: original) { id in
                                 guard store.posts.contains(where: { $0.stableID == id }) else { return false }
                                 proxy.scrollTo(id, anchor: .center)
                                 return true
@@ -479,10 +558,9 @@ struct HomeFeedView: View {
                         .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 48, height: 48)
-                        .background(AppTheme.gradient, in: Circle())
-                        .overlay(Circle().strokeBorder(.white.opacity(0.27), lineWidth: 1))
-                        .shadow(color: AppTheme.accent.opacity(0.28), radius: 14, y: 5)
-                        .shadow(color: .black.opacity(0.34), radius: 9, y: 4)
+                        .background(.black.opacity(0.16), in: Circle())
+                        .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 1))
+                        .shadow(color: .black.opacity(0.7), radius: 3, y: 1)
                 }
                 .buttonStyle(.plain)
                 .frame(width: 48, height: 48)
@@ -584,7 +662,7 @@ struct HomeFeedView: View {
         }
         let mountedScroll = trackedScroll
         .onAppear {
-            playableIDs = Set(store.posts.filter(\.isImmersiveMedia).map(\.stableID))
+            playableIDs = Set(store.posts.filter { $0.isImmersiveMedia || $0.hasMegaFolder == true || $0.primaryVideoAttachment != nil }.map(\.stableID))
             visibleFrameCache.remountGraceUntil = Date().addingTimeInterval(0.85)
             // Tab transitions clear the active player, but the Home feed's
             // previously visible post is still known before SwiftUI delivers
@@ -707,7 +785,7 @@ struct HomeFeedView: View {
             }
         let postChangeScroll = visualScroll
             .onChange(of: postSignature) { _, _ in
-                playableIDs = Set(store.posts.filter(\.isImmersiveMedia).map(\.stableID))
+                playableIDs = Set(store.posts.filter { $0.isImmersiveMedia || $0.hasMegaFolder == true || $0.primaryVideoAttachment != nil }.map(\.stableID))
                 // Do not replace topic cards during a feed pagination.
                 if themeSuggestions.isEmpty { refreshThemeSuggestions() }
             }
@@ -1085,29 +1163,11 @@ struct HomeFeedView: View {
         guard !immersive, store.activeTab == 0, store.isForeground, !store.isStudioPresented, !Task.isCancelled else { return }
         guard let key, store.inlinePlaybackID == key,
               let index = store.posts.firstIndex(where: { $0.stableID == key }) else { return }
-        // Prewarm at most one nearby direct native clip, only once the
-        // visible video is advancing. Don't compete with its first frame.
-        let upcoming = Array(store.posts.dropFirst(index + 1).prefix(2))
-        let candidate = autoplayVideos ? upcoming.first(where: { post in
-            guard post.type.lowercased() == "video", let url = URL(string: post.playbackSource.mediaUrl) else { return false }
-            return VideoStartupPolicy.directNativeFile(url)
-        }) : nil
-        var retained: Set<String> = [key]
-        if let candidate { retained.insert(candidate.stableID) }
-        store.players.retain(retained)
-        if let candidate {
-            for _ in 0..<8 {
-                guard !Task.isCancelled, store.inlinePlaybackID == key, store.activeTab == 0 else { return }
-                if store.players.isActivelyPlaying(key) { break }
-                do { try await Task.sleep(for: .milliseconds(125)) } catch { return }
-            }
-            if store.players.isActivelyPlaying(key),
-               let media = try? await store.resolver.resolve(candidate.playbackSource),
-               let url = media.mediaUrlURL,
-               !Task.isCancelled, store.inlinePlaybackID == key, store.activeTab == 0 {
-                store.players.prewarm(key: candidate.stableID, url: url)
-            }
-        }
+        // Moving to a new card should never open a second video transfer.
+        // Warm only still artwork, and let the selected stream start first.
+        store.players.retain([key])
+        do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
+        let upcoming = store.posts.dropFirst(index + 1).prefix(2)
         for next in upcoming {
             guard !Task.isCancelled else { return }
             for candidate in next.previewImageURLs {
