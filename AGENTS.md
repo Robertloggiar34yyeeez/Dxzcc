@@ -1,6 +1,6 @@
 # AGENTS.md — QuickTick / STEAMNX2
 
-**Build 81 — Resolve Coomer creator names before submitting. CI and device verification pending.**
+**Build 82 — Native OnlyBops screen. CI and live device verification pending.**
 
 **Living engineering handoff.** Read this file before touching the repository. The actual remote source, checked-out commit, and GitHub Actions records override any stale status below. This file must change alongside every feature/fix and whenever new build or regression evidence is discovered.
 
@@ -28,15 +28,17 @@ The user's priorities are native playback, fast first paint, responsive scrollin
 | Item | Current value |
 |---|---|
 | Repo | [Robertloggiar34yyeeez/Dxzcc](https://github.com/Robertloggiar34yyeeez/Dxzcc) |
-| Active branch | `feat/quicktick-build80-archive-pager` |
-| Pull request | [#47](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/47), open, unmerged |
+| Active branch | `feat/quicktick-build82-onlybops` stacked on #47 at dba4ff9156f4e19ae9c519550129c15f589bca28 |
+| Parent CI | #961 / 51772445340, job 160052806993, step 31 running, IPA 17845425089 available. Attempt unknown. |
+| Build 81 branch | `feat/quicktick-build80-archive-pager` |
+| Build 81 PR | [#47](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/47), open, unmerged |
 | Build 81 source | `59856fab86a67045a8ae896c97b1b03e2c41678e` |
 | Build 80 source | [1b3a36c](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/1b3a36c1c0b798e4c6fa8d44fe16d132eee4d09c) |
 | Native iOS | [#960 / 51759274264](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51759274264), Build 80 job 160010429105 failed in iPhone tests. IPA 17839203573 uploaded. Log 17841724628 shows five passing Coomer tests and failures in immersive snapping, download actions, hiding AI and edge navigation. Native results 17842308850. |
 | Parent pull request | [#46](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/46), open, unmerged |
 | PR base | `feat/quicktick-build62-mega-gallery` |
 | Parent app-source commit | [b5575cb](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/b5575cbbcee1b5a33e83c98bbc438180fc004699) |
-| Version / build | 1.4 / 81 (verified in `project.yml` and both app project configurations) |
+| Version / build | 1.4 / 82 (verified in `project.yml` and both app project configurations) |
 | Parent native iOS workflow | [#959 / 51752654774](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774), attempt 1, [ios · 159988904692](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/job/159988904692). Swift/project validation (6) and package resolution (24) passed. Archive, packaging, IPA upload, simulator compilation and unit gate passed (26–30). First failure at iPhone step 31. iPad (33) and screenshot export (34) passed. [Unsigned IPA](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/artifacts/17837147711) listed, unexpired. |
 | Runner / toolchain | Apple Silicon `macos-15`, Xcode 26.3 (workflow also allows `macos-26`) |
 | Build 77 job | [ios · 159631887019](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095/job/159631887019), attempt 1 |
@@ -198,3 +200,6 @@ SupportingViews, AppStore and ImmersiveFeedView fit foreground previews, mix sti
 HomeFeedView groups visible Coomer and Pawchive images and videos in source order, preserving filters and separate audio. PostCardView centers Home media, uses a shared selection in inline and fullscreen pagers and mounts only the selected expanded player. NativeProviderAPITests covers mixed rows and singletons. Based on #46 a320ef0. No local Swift toolchain. Verify horizontal paging, zoom, returning to the same page, centered portrait media and vertical feed pagination on iPhone and iPad.
 
 Coomer Search defaults to Creators only. Disable this toggle for general keyword searches. NativeSearchBar, NativeProviderAPI and AppStore preserve creator routes with extra terms, validate service and user on refresh and pagination, and prevent unrelated warm fallback. Added synthetic pagination and identity checks. Verify live directory availability and search results on device.
+
+### Build 82
+Home provider menu → OnlyBops opens a native SwiftUI screen. Public newest/trending and creator-order schemas from user. Folder responses unverified. Shorts uses videos from those lists, not site ranking. No web view, account requests or engagement writes. Separate from shared likes/downloads and recommendations. Test creator switching, preview labels, swipe playback and dismissal on device. Browser got 403. Synthetic OnlyBopsTests.

@@ -1,4 +1,6 @@
 import SwiftUI
+import AVKit
+import Combine
 
 /// Pull refresh is a gesture that *begins* at the top, not one that happens
 /// to end there. A long downward swipe from the middle can otherwise reload
@@ -270,6 +272,7 @@ struct HomeMediaRow: Identifiable {
 
 struct HomeFeedView: View {
     @EnvironmentObject private var store: AppStore
+    @State private var showOnlyBops = false
     @Binding var showSettings: Bool
     @Binding var scrollAnchor: String?
     @AppStorage(VideoPlaybackPreferences.autoplayKey) private var autoplayVideos = true
@@ -784,6 +787,9 @@ struct HomeFeedView: View {
                                 Task { await store.refresh() }
                             } label: { Label(p.displayName, systemImage: ProviderLogoView.symbol(for: p)) }
                         }
+                        Button { showOnlyBops = true } label: {
+                            Label("OnlyBops", systemImage: "play.rectangle.stack")
+                        }
                     } label: {
                         ProviderLogoView(provider: store.selectedProvider)
                             .frame(width: 52, height: 44)
@@ -798,6 +804,7 @@ struct HomeFeedView: View {
 
         // Refresh is deliberately owned by the top-origin drag above. Native
         // .refreshable also treats a swipe arriving at the top as a refresh.
+        .fullScreenCover(isPresented: $showOnlyBops) { OnlyBopsScreen() }
         .navigationDestination(isPresented: $immersive) { ImmersiveFeedView(posts: store.posts, offline: false, activePostID: $immersivePostID, onClose: { immersive = false }, showSettings: $showSettings) }
         .onChange(of: immersive) { _, showing in if showing { store.inlinePlaybackID = nil } }
         .sheet(isPresented: $showSearch) { NativeSearchBar() }
@@ -2285,3 +2292,302 @@ private struct EpisodeDownloadButton: View {
     }
 }
 
+
+
+// MARK: - OnlyBops public catalog
+enum OnlyBopsCatalog {
+    static let root = URL(string: "https://onlybops.xyz/")!
+
+    static func resolve(_ raw: String?) -> URL? {
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let url = URL(string: raw, relativeTo: root)?.absoluteURL,
+              url.scheme == "https", url.host != nil, url.user == nil, url.password == nil
+        else { return nil }
+        return url
+    }
+
+    struct Item: Identifiable, Sendable {
+        let folder: String
+        let name: String
+        let source: URL
+        let backup: URL?
+        let thumb: URL?
+        let video: Bool
+        let preview: Bool
+        var id: String { "\(folder.utf8.count):\(folder)\(name)" }
+    }
+
+    static func endpoint(_ path: String, folder: String? = nil, limit: Int = 40) -> URL {
+        var parts = URLComponents(url: root, resolvingAgainstBaseURL: false)!
+        parts.path = "/api/" + path
+        if let folder {
+            parts.queryItems = [URLQueryItem(name: "folder", value: folder)]
+            parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        } else if path != "creator-order" {
+            parts.queryItems = [URLQueryItem(name: "limit", value: String(limit))]
+        }
+        return parts.url!
+    }
+
+    static func parse(_ data: Data, folder: String? = nil, previews: Bool = false) throws -> [Item] {
+        let json = try JSONSerialization.jsonObject(with: data)
+        let dict = json as? [String: Any]
+        guard let rows = (dict?["files"] ?? dict?["items"] ?? json) as? [Any] else {
+            throw URLError(.cannotParseResponse)
+        }
+        var seen = Set<String>()
+        return rows.compactMap { row -> Item? in
+            guard let f = row as? [String: Any],
+                  let name = f["name"] as? String, !name.isEmpty,
+                  let creator = f["folder"] as? String ?? folder, !creator.isEmpty,
+                  folder == nil || creator == folder else { return nil }
+            let fallback = resolve(f["fallbackSrc"] as? String)
+            guard let url = resolve(f["src"] as? String) ?? fallback else { return nil }
+            let type = (f["type"] as? String ?? "").lowercased()
+            let ext = (name as NSString).pathExtension.lowercased()
+            let video = type.hasPrefix("video") || ["mp4","m4v","mov","m3u8","webm"].contains(ext)
+            guard video || type.hasPrefix("image") || ["jpg","jpeg","webp","png","gif","heic"].contains(ext) else { return nil }
+            let item = Item(folder: creator, name: name, source: url,
+                            backup: fallback == url ? nil : fallback,
+                            thumb: resolve(f["thumb"] as? String), video: video,
+                            preview: previews || url.path == "/preview-media")
+            return seen.insert(item.id).inserted ? item : nil
+        }
+    }
+
+    private static func read(_ url: URL) async throws -> Data {
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.httpShouldHandleCookies = false
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            throw URLError(.badServerResponse)
+        }
+        return data
+    }
+
+    static func creators() async throws -> [String] {
+        struct Directory: Decodable { let order: [String] }
+        let data = try await read(endpoint("creator-order"))
+        var seen = Set<String>()
+        return try JSONDecoder().decode(Directory.self, from: data).order.filter {
+            !$0.isEmpty && seen.insert($0).inserted
+        }
+    }
+
+    static func items(folder: String?, trending: Bool, limit: Int) async throws -> [Item] {
+        if let folder {
+            do {
+                let data = try await read(endpoint("list", folder: folder))
+                let rows = try parse(data, folder: folder)
+                if !rows.isEmpty { return rows }
+            } catch {
+                try Task.checkCancellation()
+            }
+            let data = try await read(endpoint("preview/list", folder: folder))
+            return try parse(data, folder: folder, previews: true)
+        }
+        let data = try await read(endpoint(trending ? "trending" : "newest", limit: limit))
+        return try parse(data)
+    }
+}
+
+private struct OnlyBopsScreen: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var mode = "Newest"
+    @State private var creator: String?
+    @State private var directory = false
+    @State private var search = ""
+    @State private var names: [String] = []
+    @State private var items: [OnlyBopsCatalog.Item] = []
+    @State private var active: String?
+    @State private var loading = true
+    @State private var failed = false
+    @State private var directoryFailed = false
+    @State private var resumeAfter: String?
+    @State private var limit = 40
+    @State private var retry = 0
+    @State private var directoryRetry = 0
+    private var key: String { "\(mode):\(limit):\(retry):\(creator ?? "")" }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Button { directory = true } label: {
+                    Label(creator ?? "OnlyBops", systemImage: "person.crop.circle.badge.magnifyingglass")
+                        .lineLimit(1)
+                }
+                if creator != nil {
+                    Button("Clear") { creator = nil }
+                }
+                Spacer()
+                Button("Done") { dismiss() }
+            }.padding(.horizontal).frame(minHeight: 44)
+            Picker("Feed", selection: $mode) {
+                ForEach(["Newest", "Trending", "Shorts"], id: \.self) { Text($0).tag($0) }
+            }.pickerStyle(.segmented).padding(.horizontal)
+            .onChange(of: mode) { _, next in
+                if next == "Trending" { creator = nil }
+            }
+            ZStack {
+                Color.black
+                if !items.isEmpty { pager }
+                if loading { ProgressView() }
+                else if items.isEmpty || failed {
+                    VStack {
+                        Text(failed ? "Couldn’t load OnlyBops" : "No matching media")
+                        Button("Retry") { retry += 1 }
+                        if creator == nil && limit < 200 {
+                            Button("Search more results") { limit += 40 }
+                        }
+                    }.padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .background(.black)
+        .sheet(isPresented: $directory) { creatorPicker }
+        .task(id: key) {
+            loading = true
+            failed = false
+            items = []
+            active = nil
+            do {
+                let rows = try await OnlyBopsCatalog.items(folder: creator, trending: mode == "Trending", limit: limit)
+                try Task.checkCancellation()
+                items = mode == "Shorts" ? rows.filter(\.video) : rows
+                if let prior = resumeAfter, let index = items.firstIndex(where: { $0.id == prior }) {
+                    active = items[min(index + 1, items.count - 1)].id
+                } else { active = items.first?.id }
+                resumeAfter = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                failed = true
+            }
+            loading = false
+        }
+    }
+
+    private var creatorPicker: some View {
+        NavigationStack {
+            List(names.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }, id: \.self) { name in
+                Button(name) {
+                    if mode == "Trending" { mode = "Newest" }
+                    creator = name
+                    directory = false
+                    search = ""
+                }
+            }
+            .overlay {
+                if names.isEmpty {
+                    if directoryFailed { Button("Retry creators") { directoryRetry += 1 } }
+                    else { ProgressView() }
+                }
+            }
+            .navigationTitle("Creators")
+            .searchable(text: $search)
+            .toolbar { Button("Close") { directory = false } }
+            .task(id: directoryRetry) {
+                guard names.isEmpty else { return }
+                directoryFailed = false
+                do {
+                    names = try await OnlyBopsCatalog.creators()
+                    directoryFailed = names.isEmpty
+                } catch { directoryFailed = true }
+            }
+        }
+    }
+
+    private var pager: some View {
+        ScrollView(.vertical) {
+            LazyVStack(spacing: 0) {
+                ForEach(items) { item in
+                    VStack(spacing: 0) {
+                        ZStack {
+                            Color.black
+                            if active == item.id && !directory {
+                                if item.video {
+                                    OnlyBopsPlayer(item: item).id(item.id)
+                                } else {
+                                    OnlyBopsImage(item: item).id(item.id)
+                                }
+                            } else if let thumb = item.thumb {
+                                AsyncImage(url: thumb) { $0.resizable().scaledToFit() } placeholder: { Color.black }
+                            }
+                        }.clipped()
+                        HStack {
+                            Button(item.folder) {
+                                if mode == "Trending" { mode = "Newest" }
+                                creator = item.folder
+                            }.lineLimit(1)
+                            if item.preview { Text("Preview").font(.caption) }
+                            Spacer()
+                            if item.id == items.last?.id && creator == nil && limit < 200 {
+                                Button("More") { resumeAfter = item.id; limit += 40 }
+                            }
+                        }.padding(.horizontal).frame(height: 44)
+                    }
+                    .containerRelativeFrame([.horizontal, .vertical])
+                    .id(item.id)
+                }
+            }.scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.paging)
+        .scrollPosition(id: $active)
+        .scrollIndicators(.hidden)
+    }
+}
+
+private struct OnlyBopsImage: View {
+    let item: OnlyBopsCatalog.Item
+    @State private var alternate = false
+    var body: some View {
+        AsyncImage(url: alternate ? item.backup : item.source) { phase in
+            switch phase {
+            case .success(let image): image.resizable().scaledToFit()
+            case .failure:
+                if !alternate && item.backup != nil {
+                    Button("Try alternate image") { alternate = true }
+                } else { Text("Image unavailable") }
+            default: ProgressView()
+            }
+        }
+    }
+}
+
+private struct OnlyBopsPlayer: View {
+    let item: OnlyBopsCatalog.Item
+    @State private var player: AVPlayer?
+    @State private var alternate = false
+    @State private var failed = false
+    var body: some View {
+        ZStack {
+            if let player, let current = player.currentItem {
+                VideoPlayer(player: player)
+                    .onReceive(current.publisher(for: \.status)) { status in
+                        guard current === self.player?.currentItem, status == .failed else { return }
+                        if !alternate && item.backup != nil { alternate = true }
+                        else { failed = true }
+                    }
+            }
+            if alternate && item.backup?.path == "/preview-media" { Text("Preview").frame(maxHeight: .infinity, alignment: .top) }
+            if failed { Text("Video unavailable").padding().background(.regularMaterial) }
+            else if !alternate && item.backup != nil {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button("Alternate source") { alternate = true }
+                            .font(.caption).buttonStyle(.bordered)
+                    }
+                    Spacer()
+                }.padding()
+            }
+        }
+        .task(id: alternate) {
+            player?.pause()
+            let next = AVPlayer(url: alternate ? (item.backup ?? item.source) : item.source)
+            player = next
+            next.play()
+        }
+        .onDisappear { player?.pause(); player = nil }
+    }
+}
