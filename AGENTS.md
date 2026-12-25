@@ -1,6 +1,6 @@
 # AGENTS.md — QuickTick / STEAMNX2
 
-**Build 79 — Run #959 observed queued. Device verification pending.**
+**Build 79 — Run #959 archiving (attempt 1). Device verification pending.**
 
 **Living engineering handoff.** Read this file before touching the repository. The actual remote source, checked-out commit, and GitHub Actions records override any stale status below. This file must change alongside every feature/fix and whenever new build or regression evidence is discovered.
 
@@ -23,7 +23,7 @@ The user's priorities are native playback, fast first paint, responsive scrollin
 ## 2. Start here — active development
 
 <!-- BEGIN LIVE STATUS -->
-**Snapshot: 24 December 2026 (Europe/Berlin), checked against GitHub.**
+**Snapshot: 25 December 2026 (Europe/Berlin), checked against GitHub.**
 
 | Item | Current value |
 |---|---|
@@ -33,7 +33,7 @@ The user's priorities are native playback, fast first paint, responsive scrollin
 | PR base | `fix/quicktick-build57-media-search` |
 | Latest app-source commit | [b5575cb](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/b5575cbbcee1b5a33e83c98bbc438180fc004699) |
 | Version / build | 1.4 / 79 (verified in `project.yml` and both app project configurations) |
-| Latest native iOS workflow | [#959 / 51752654774](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774), iOS job 159988904692 observed queued. |
+| Latest native iOS workflow | [#959 / 51752654774](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774), attempt 1, [ios · 159988904692](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/job/159988904692). Swift/project validation (6) and package resolution (24) passed. Archive (26) in progress. No artifacts listed yet. |
 | Runner / toolchain | Apple Silicon `macos-15`, Xcode 26.3 (workflow also allows `macos-26`) |
 | Build 77 job | [ios · 159631887019](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095/job/159631887019), attempt 1 |
 | Build 77 last observed gate / first failure | Archive, packaging, IPA upload and simulator test compilation passed (26–29). First failure at step 30 (`Native unit tests gate`) on 24 Dec 2026 at 19:18:37 UTC. iPhone tests cancelled (31), iPad skipped (33). Run cancelled. |
@@ -53,7 +53,7 @@ Recent runs (numbers are workflow run numbers, not app builds):
 | 72 / [#952](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51594231169) | Run failure, iOS job cancelled; no steps returned. |
 | [#951](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51573373629) | Native unit and iPhone UI gates failed. Log download was unavailable on this check; test artifacts still existed at check time. |
 
-Check simulator runtime and launch on Build 79, then verify all unit and UI gates. #957 native-test-results (17799354260) confirms dyld aborted before XCTest on iOS 18.5 because /usr/lib/swift/libswiftWebKit.dylib was missing. #958 had no recorded steps.
+Confirm archive, IPA upload and simulator compilation (26–29). Check simulator runtime and launch on Build 79, then verify all unit and UI gates. #957 native-test-results (17799354260) confirms dyld aborted before XCTest on iOS 18.5 because /usr/lib/swift/libswiftWebKit.dylib was missing. #958 had no recorded steps.
 
 Historical README badges and GITHUB-BUILD-STATUS.md are older snapshots. Do not infer current build or branch from them. A docs-only commit may be newer than the app-source commit above; verify its diff and identify the source actually tested by CI.
 <!-- END LIVE STATUS -->
@@ -181,3 +181,6 @@ When a build fails, inspect the run's head SHA, run attempt, job status, runner 
 ### Build 79
 
 SupportingViews, AppStore and ImmersiveFeedView fit foreground previews, mix stills with video posters and show session views separately from liked tag rankings. Up to 80 previewable views remain in memory until reset or exit. HomeFeedView, QuicktickAPIClient and NativeProviderAPI load archive details on expansion, include sibling images and alternate file arrays, and preserve Pawchive source-only posts. Added synthetic NativeProviderAPITests. CI selects the newest available iOS 26 simulator for each device class after #957. Check simulator boot, recap layout, filters and attachment selection on device. No local Xcode available.
+
+
+- 25 Dec 2026 · `b5575cb` · [#959 attempt 1](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/attempts/1) reached archive after successful package resolution. No failed step observed. Verify IPA availability, iOS 26 launch, unit and both UI gates, then review screenshots and device behavior.
