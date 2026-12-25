@@ -1,6 +1,6 @@
 # AGENTS.md — QuickTick / STEAMNX2
 
-**Build 86 — Library layout, original downloads and creator search.**
+**Build 87 — OnlyBops controls and tag ranking, Wrapped playback.**
 
 **Living engineering handoff.** Read this file before touching the repository. The actual remote source, checked-out commit, and GitHub Actions records override any stale status below. This file must change alongside every feature/fix and whenever new build or regression evidence is discovered.
 
@@ -222,3 +222,9 @@ HomeFeedView maps catalog entries to QuickTick Posts, uses local favorites and D
 ## Build 86 · 25 December 2026
 
 RootView reserves actual dock height on nonimmersive screens. DownloadsFeedView uses a bottom selection bar, numbered rows and deletion summary. HomeFeedView uses compact Rule34 topics, a reduced-motion aware loader and shared creator search field. Post persists preview status. DownloadManager resolves OnlyBops previews against the exact full catalog item, checks video payloads and uses MIME extensions. Static source and version checks only. Verify small phone, mini player, selection and offline files, live Rule34 connectivity and creator lookup on device. App source f6e317fbb88fbe5e1663d270284aa3e967586120. [iOS run 51798740641](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51798740641) pending at last check. No verified IPA yet.
+
+## Build 87 · 25 December 2026
+
+Build 86 source f6e317f, [job](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51798740641/job/160137472818) produced an unsigned IPA but steps 31 and 33 failed. Job log retrieval failed. Diagnose both simulator gates before release.
+
+HomeFeedView uses themed tabs, a stationary action bar above the dock, cached thumbnails, a shorter swipe delay, looping video and local OnlyBops tag ranking with creator and format fallback. NativeSearchBar updates niche search. ImmersiveFeedView reserves retry and action space. SupportingViews plays muted video on revealed Wrapped pages. Added synthetic tag coverage in NativeProviderAPITests. Static checks only. Verify Swift 6 compilation, live tag availability, swipe frame timing, compact and landscape layouts, Wrapped transitions and both simulator gates in CI/on device.

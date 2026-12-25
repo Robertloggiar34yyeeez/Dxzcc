@@ -2827,6 +2827,15 @@ final class NativeProviderAPITests: XCTestCase {
 
 
 final class OnlyBopsTests: XCTestCase {
+    func testTopicRankingAndPersistence() throws {
+        let data = Data(#"[{"folder":"a","name":"1.mp4","src":"/1","tags":["sky"]},{"folder":"b","name":"2.mp4","src":"/2","categories":"night sky,moon"},{"folder":"c","name":"3.mp4","src":"/3","tags":["#Night_Sky","night sky","c"]}]"#.utf8)
+        let rows = try OnlyBopsCatalog.parse(data)
+        let like = OnlyBopsCatalog.post(try XCTUnwrap(rows.last))
+        XCTAssertEqual(like.tags, ["c", "night sky"])
+        let ranked = OnlyBopsCatalog.ranked(rows, favorites: [like.stableID: like])
+        XCTAssertEqual(ranked.map(\.folder), ["b", "a"])
+    }
+
     func testLocalLikesRankUnlikedCreatorMediaAndIgnoreOtherProviders() throws {
         let data = Data(#"[{"folder":"a","name":"1.mp4","src":"/1"},{"folder":"b","name":"2.jpg","src":"/2"},{"folder":"b","name":"3.mp4","src":"/3"}]"#.utf8)
         let rows = try OnlyBopsCatalog.parse(data)

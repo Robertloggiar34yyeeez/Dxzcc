@@ -1,4 +1,6 @@
 import SwiftUI
+import AVFoundation
+import Combine
 import SafariServices
 import UIKit
 
@@ -1789,6 +1791,47 @@ enum TasteWrappedSummary {
 
 /// Daily access is available in Settings; RootView celebrates the evolving
 /// taste profile once per ISO calendar week when the app opens.
+private struct WrappedClip: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let post: Post
+    @State private var player: AVPlayer?
+    @State private var ready = false
+
+    var body: some View {
+        ZStack {
+            if let player, let item = player.currentItem {
+                NativePlayerSurface(player: player, fill: false, ready: $ready, accessibilityID: "wrapped-video")
+                    .opacity(ready ? 1 : 0)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: ready)
+                    .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime, object: item)) { _ in
+                        guard self.player === player else { return }
+                        player.seek(to: .zero)
+                        player.play()
+                    }
+            }
+        }
+        .task(id: post.stableID) {
+            do {
+                try await Task.sleep(for: .milliseconds(160))
+                let resolved = try await store.resolver.resolve(post.playbackSource, refresh: false, hanimeVariant: 0)
+                guard !Task.isCancelled, let url = URL(string: resolved.mediaUrl),
+                      url.scheme == "https" || url.isFileURL else { return }
+                let clip = AVPlayer(url: url)
+                clip.isMuted = true
+                clip.currentItem?.preferredForwardBufferDuration = 4
+                player = clip
+                clip.play()
+            } catch { /* Keep the poster when a source cannot be resolved. */ }
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+            ready = false
+        }
+    }
+}
+
 struct TasteWrappedView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1807,7 +1850,7 @@ struct TasteWrappedView: View {
     @State private var viewed: [Post] = []
     @State private var reel: [Post] = []
     private func highlights() -> [Post] {
-        let visible = likes.filter { !$0.previewImageURLs.isEmpty }
+        let visible = likes.filter { !$0.previewImageURLs.isEmpty || $0.type.lowercased() == "video" }
         let stills = visible.filter { $0.type.lowercased() == "image" }
         let other = visible.filter { $0.type.lowercased() != "image" }
         var picks: [Post] = []
@@ -1850,6 +1893,11 @@ struct TasteWrappedView: View {
             if revealed, let post = hero {
                 artwork(post, fill: true).scaleEffect(1.2).blur(radius: 48, opaque: true).saturation(1.7)
                 artwork(post)
+                    .overlay {
+                        if post.type.lowercased() == "video", !gallery, store.isForeground {
+                            WrappedClip(post: post).id(post.stableID)
+                        }
+                    }
                     .mask(LinearGradient(stops: [
                         .init(color: .white, location: 0.56),
                         .init(color: .clear, location: 0.98)

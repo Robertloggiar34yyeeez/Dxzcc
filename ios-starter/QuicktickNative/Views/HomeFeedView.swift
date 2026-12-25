@@ -378,15 +378,6 @@ struct HomeFeedView: View {
                     .disabled(pullRefreshInFlight)
                     .accessibilityLabel("Refresh feed")
                     .accessibilityIdentifier("home-refresh")
-                    if !AppTheme.isDeSlopified {
-                    Image(systemName: store.feedSort == "recommended" ? "sparkles" : "flame.fill")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 48, height: 48)
-                        .background(AppTheme.gradient, in: RoundedRectangle(cornerRadius: 17))
-                        .rotationEffect(.degrees(-9))
-                        .accessibilityHidden(true)
-                    }
                 }
                 .id("home-top")
                 .background(GeometryReader { origin in
@@ -2323,13 +2314,14 @@ enum OnlyBopsCatalog {
         let thumb: URL?
         let video: Bool
         let preview: Bool
+        var topics: [String] = []
         var id: String { "\(folder.utf8.count):\(folder)\(name)" }
     }
 
     static func post(_ item: Item) -> Post {
         let thumb = item.thumb?.absoluteString ?? ""
         var result = Post(key: "onlybops:" + item.id, id: item.id, provider: "onlybops",
-                          tags: [item.folder], mediaUrl: item.source.absoluteString,
+            tags: [item.folder] + item.topics, mediaUrl: item.source.absoluteString,
                           previewUrl: thumb, thumbUrl: thumb, type: item.video ? "video" : "image")
         result.onlyBopsPreview = item.preview
         result.creator = item.folder
@@ -2345,20 +2337,35 @@ enum OnlyBopsCatalog {
         return self.post(match)
     }
 
+    static func topics(_ raw: Any?, excluding creator: String) -> [String] {
+        let values = (raw as? [String]) ?? (raw as? String)?.components(separatedBy: CharacterSet(charactersIn: ",;|")) ?? []
+        var seen = Set([creator.lowercased()])
+        return Array(values.prefix(40).compactMap { value -> String? in
+            let tag = value.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "#")))
+                .lowercased().replacingOccurrences(of: "_", with: " ")
+            guard !tag.isEmpty, tag.count <= 64, seen.insert(tag).inserted else { return nil }
+            return tag
+        })
+    }
+
     static func ranked(_ rows: [Item], favorites: [String: Post]) -> [Item] {
         var creators = [String: Int]()
         var formats = [String: Int]()
+        var weights = [String: Int]()
         for like in favorites.values where like.provider == "onlybops" {
+            for tag in topics(like.tags, excluding: like.creator ?? "") { weights[tag, default: 0] += 1 }
             if let creator = like.creator { creators[creator, default: 0] += 1 }
             formats[like.type, default: 0] += 1
         }
         func score(_ item: Item) -> Int {
             let count = creators[item.folder] ?? 0
             let format = formats[item.video ? "video" : "image"] ?? 0
-            return 4 * min(count, 5) + min(format, 3)
+            let affinity = item.topics.reduce(0) { $0 + min(weights[$1] ?? 0, 4) }
+            return 6 * min(affinity, 6) + 4 * min(count, 5) + min(format, 3)
         }
         return rows.filter { favorites["onlybops:" + $0.id] == nil }
-            .sorted { score($0) > score($1) }
+            .map { (item: $0, value: score($0)) }
+            .sorted { $0.value > $1.value }.map { $0.item }
     }
 
     static func extending(_ current: [Item], with incoming: [Item]) -> [Item] {
@@ -2399,7 +2406,8 @@ enum OnlyBopsCatalog {
             let item = Item(folder: creator, name: name, source: url,
                             backup: fallback == url ? nil : fallback,
                             thumb: resolve(f["thumb"] as? String), video: video,
-                            preview: previews || url.path == "/preview-media")
+                preview: previews || url.path == "/preview-media",
+                topics: topics(f["tags"] ?? f["categories"], excluding: creator))
             return seen.insert(item.id).inserted ? item : nil
         }
     }
@@ -2462,23 +2470,39 @@ private struct OnlyBopsScreen: View {
     private var key: String { "\(mode):\(limit):\(retry):\(creator ?? "")" }
 
     var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Button { directory = true } label: {
-                    Label(creator ?? "Search creators", systemImage: "magnifyingglass")
-                        .foregroundStyle(.white).lineLimit(1)
-                        .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .background(.thinMaterial, in: Capsule())
-                }
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Button(action: dismiss) {
+                    Image(systemName: "chevron.left").frame(width: 48, height: 48)
+                        .background(AppTheme.elevatedSurface, in: Circle())
+                }.accessibilityLabel("Back")
+                Text(creator ?? "OnlyBops").font(.title3.bold()).lineLimit(1)
+                Spacer(minLength: 0)
                 if creator != nil {
-                    Button("Clear") { creator = nil }.fixedSize().frame(minHeight: 44)
+                    Button { creator = nil } label: {
+                        Image(systemName: "xmark.circle.fill").frame(width: 44, height: 48)
+                    }.accessibilityLabel("Clear creator")
                 }
-                Spacer()
-                Button("Back") { dismiss() }.fixedSize().frame(minHeight: 44)
-            }.padding(.horizontal).frame(minHeight: 44)
-            Picker("Feed", selection: $mode) {
-                ForEach(["For You", "Newest", "Trending", "Shorts"], id: \.self) { Text($0).tag($0) }
-            }.pickerStyle(.segmented).padding(.horizontal)
+                Button { directory = true } label: {
+                    Image(systemName: "magnifyingglass").frame(width: 48, height: 48)
+                        .background(AppTheme.gradient, in: RoundedRectangle(cornerRadius: 16))
+                }.accessibilityLabel("Search creators")
+            }.font(.headline).foregroundStyle(.white).padding(.horizontal, 16)
+            HStack(spacing: 3) {
+                ForEach(["For You", "Newest", "Trending", "Shorts"], id: \.self) { title in
+                    Button { mode = title } label: {
+                        Text(title).font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .lineLimit(1).minimumScaleFactor(0.75)
+                            .foregroundStyle(mode == title ? Color.white : AppTheme.secondaryLabel)
+                            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                            .background {
+                                if mode == title { RoundedRectangle(cornerRadius: 14).fill(AppTheme.gradient) }
+                            }
+                    }.buttonStyle(.plain).accessibilityAddTraits(mode == title ? .isSelected : [])
+                }
+            }.padding(4).background(AppTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18).stroke(AppTheme.border))
+            .padding(.horizontal, 16)
             .onChange(of: mode) { _, next in
                 if next == "Trending" || next == "For You" { creator = nil }
             }
@@ -2496,16 +2520,19 @@ private struct OnlyBopsScreen: View {
                     }.padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
                 }
             }
+            if let item = items.first(where: { $0.id == active }) ?? items.first {
+                actionBar(item)
+            }
         }
         .preferredColorScheme(.dark)
-        .background(.black)
+        .background(AppTheme.background)
         .sheet(isPresented: $directory) { creatorPicker }
         .onChange(of: creator) { _, _ in resetPage() }
         .onChange(of: mode) { _, _ in resetPage() }
         .task(id: store.activeTab == 0 && store.isForeground && !directory && !store.isStudioPresented ? active : nil) {
             settled = nil
             guard store.activeTab == 0, store.isForeground, !directory, !store.isStudioPresented else { return }
-            try? await Task.sleep(for: .milliseconds(150))
+            if active != items.first?.id { try? await Task.sleep(for: .milliseconds(90)) }
             guard !Task.isCancelled else { return }
             settled = active
         }
@@ -2524,7 +2551,11 @@ private struct OnlyBopsScreen: View {
                 try Task.checkCancellation()
                 let matches: [OnlyBopsCatalog.Item]
                 if mode == "For You" && creator == nil {
-                    matches = OnlyBopsCatalog.ranked(rows, favorites: store.favorites)
+                    let likes = store.favorites
+                    matches = await Task.detached(priority: .userInitiated) {
+                        OnlyBopsCatalog.ranked(rows, favorites: likes)
+                    }.value
+                    try Task.checkCancellation()
                 } else {
                     matches = mode == "Shorts" ? rows.filter(\.video) : rows
                 }
@@ -2562,10 +2593,11 @@ private struct OnlyBopsScreen: View {
                     search = ""
                 }
             }
+            .scrollContentBackground(.hidden).background(AppTheme.background).tint(AppTheme.accent)
             .overlay {
                 if names.isEmpty {
                     if directoryFailed { Button("Retry creators") { directoryRetry += 1 } }
-                    else { ProgressView() }
+                    else { CinemaLoader() }
                 }
             }
             .navigationTitle("Creators")
@@ -2589,7 +2621,7 @@ private struct OnlyBopsScreen: View {
         ScrollView(.vertical) {
             LazyVStack(spacing: 0) {
                 ForEach(items) { item in
-                    VStack(spacing: 0) {
+
                         ZStack {
                             Color.black
                             if settled == item.id && active == item.id && !directory {
@@ -2599,28 +2631,10 @@ private struct OnlyBopsScreen: View {
                                     OnlyBopsImage(item: item).id(item.id)
                                 }
                             } else if let thumb = item.thumb {
-                                AsyncImage(url: thumb) { $0.resizable().scaledToFit() } placeholder: { Color.black }
+                                CachedMediaImage(url: thumb.absoluteString, pixels: 720, fill: false)
                             }
                         }.frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
-                        HStack {
-                            Button(item.folder) {
-                                if mode == "Trending" || mode == "For You" { mode = "Newest" }
-                                creator = item.folder
-                            }.lineLimit(1).layoutPriority(-1).frame(minHeight: 44)
-                            Spacer(minLength: 0)
-                            OnlyBopsActions(post: OnlyBopsCatalog.post(item), preview: item.preview,
-                                            downloads: store.downloads)
-                            if item.id == items.last?.id && creator == nil && !exhausted && (limit < 200 || failed || loading) {
-                                if loading { ProgressView() }
-                                else {
-                                    Button(failed ? "Retry" : "More") {
-                                        resumeAfter = item.id
-                                        if failed { retry += 1 } else { limit += 40 }
-                                    }.fixedSize().frame(minHeight: 44)
-                                }
-                            }
-                        }.padding(.horizontal).frame(minHeight: 44).layoutPriority(1)
-                    }
+
                     .containerRelativeFrame([.horizontal, .vertical])
                     .id(item.id)
                 }
@@ -2629,6 +2643,33 @@ private struct OnlyBopsScreen: View {
         .scrollTargetBehavior(.paging)
         .scrollPosition(id: $active)
         .scrollIndicators(.hidden)
+    }
+    private func actionBar(_ item: OnlyBopsCatalog.Item) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                if mode == "Trending" || mode == "For You" { mode = "Newest" }
+                creator = item.folder
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.folder).font(.subheadline.bold())
+                    if !item.topics.isEmpty {
+                        Text(item.topics.prefix(2).map { "#" + $0 }.joined(separator: "  "))
+                            .font(.caption).foregroundStyle(AppTheme.secondaryLabel)
+                    }
+                }.lineLimit(1).frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            if item.id == items.last?.id && creator == nil && !exhausted && (limit < 200 || failed || loading) {
+                if loading { ProgressView() }
+                else {
+                    Button(failed ? "Retry" : "More") {
+                        resumeAfter = item.id
+                        if failed { retry += 1 } else { limit += 40 }
+                    }.fixedSize().frame(minWidth: 44, minHeight: 48)
+                }
+            }
+            OnlyBopsActions(post: OnlyBopsCatalog.post(item), preview: item.preview, downloads: store.downloads)
+        }.padding(.horizontal, 16).padding(.bottom, 8).layoutPriority(1)
     }
 }
 
@@ -2645,7 +2686,7 @@ private struct OnlyBopsActions: View {
             Button { store.toggleFavorite(post) } label: {
                 Image(systemName: liked ? "heart.fill" : "heart")
                     .foregroundStyle(liked ? Color.pink : Color.white)
-                    .frame(width: 44, height: 44)
+                    .font(.title2).frame(width: 54, height: 54).contentShape(Rectangle())
             }.accessibilityLabel(liked ? "Unlike" : "Like")
             Group {
                 if preview { Text("Preview").font(.caption) }
@@ -2661,12 +2702,13 @@ private struct OnlyBopsActions: View {
                         case .failed: Image(systemName: "arrow.clockwise")
                         default: Image(systemName: preview ? "arrow.down.to.line.circle" : "arrow.down.circle")
                         }
-                    }.frame(width: 44, height: 44)
+                    }.font(.title2).frame(width: 54, height: 54).contentShape(Rectangle())
                 }
                 .disabled(record?.state == .complete || record?.state == .queued || record?.state == .downloading)
                 .accessibilityLabel(record?.state == .complete ? "Downloaded" : "Download")
             }
-        }.fixedSize().background(.ultraThinMaterial, in: Capsule())
+        }.fixedSize().background(AppTheme.elevatedSurface, in: Capsule())
+        .overlay(Capsule().stroke(AppTheme.border).allowsHitTesting(false))
     }
 }
 
@@ -2681,7 +2723,7 @@ private struct OnlyBopsImage: View {
                 if !alternate && item.backup != nil {
                     Button("Try alternate image") { alternate = true }
                 } else { Text("Image unavailable") }
-            default: ProgressView()
+            default: CinemaLoader()
             }
         }
     }
@@ -2696,12 +2738,17 @@ private struct OnlyBopsPlayer: View {
         ZStack {
             if let player, let current = player.currentItem {
                 VideoPlayer(player: player)
+                    .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime, object: current)) { _ in
+                        guard current === self.player?.currentItem else { return }
+                        player.seek(to: .zero)
+                        player.play()
+                    }
                     .onReceive(current.publisher(for: \.status)) { status in
                         guard current === self.player?.currentItem, status == .failed else { return }
                         if !alternate && item.backup != nil { alternate = true }
                         else { failed = true }
                     }
-            }
+            } else { CinemaLoader() }
             if alternate && item.backup?.path == "/preview-media" { Text("Preview").frame(maxHeight: .infinity, alignment: .top) }
             if failed { Text("Video unavailable").padding().background(.regularMaterial) }
         }
@@ -2714,6 +2761,7 @@ private struct OnlyBopsPlayer: View {
             guard !Task.isCancelled else { return }
             player?.pause()
             let next = AVPlayer(url: alternate ? (item.backup ?? item.source) : item.source)
+            next.currentItem?.preferredForwardBufferDuration = 4
             player = next
             next.play()
         }
@@ -2721,16 +2769,18 @@ private struct OnlyBopsPlayer: View {
     }
 }
 
-private struct CinemaLoader: View {
+struct CinemaLoader: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sweep = false
     var body: some View {
         ZStack {
-            Capsule().fill(.white.opacity(0.12)).frame(width: 132, height: 3)
-            Capsule().fill(AppTheme.gradient).frame(width: 48, height: 3)
-                .shadow(color: AppTheme.accent, radius: 8)
-                .offset(x: reduceMotion ? 0 : (sweep ? 42 : -42))
-                .animation(reduceMotion ? nil : .easeInOut(duration: 1.05).repeatForever(autoreverses: true), value: sweep)
+            ForEach(0..<5, id: \.self) { index in
+                Capsule().fill(AppTheme.gradient)
+                    .frame(width: 5, height: reduceMotion ? 14 : (sweep ? 26 : 7))
+                    .offset(x: CGFloat(index - 2) * 10)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.62)
+                        .repeatForever(autoreverses: true).delay(Double(index) * 0.105), value: sweep)
+            }
         }
         .frame(height: 44).onAppear { sweep = true }
         .accessibilityElement(children: .ignore).accessibilityLabel("Loading media")

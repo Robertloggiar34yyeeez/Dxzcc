@@ -179,8 +179,7 @@ struct NativeSearchBar: View {
                     }.accessibilityLabel("Clear niche")
                 }
             }
-            Text("Choose a niche, then enter optional keywords to search within it.")
-                .font(.caption).foregroundStyle(.secondary)
+
         }
     }
 
@@ -195,14 +194,18 @@ struct NativeSearchBar: View {
             Text("Tap a tag name to remove it. Tap its block icon to include or exclude it.")
                 .font(.caption).foregroundStyle(.secondary)
         } else {
+            if store.selectedProvider != .redgifs {
             Text(store.selectedProvider == .pawchive ? "Search tags and titles, or select an artist. Use artist: for an exact artist name." : isArchive ? "Search titles or choose an artist. Use video: before a title for videos only, or artist: before an exact artist name." :
                 (store.selectedProvider == .hanime
                  ? "Search by title keywords or tags (for example fantasy, ahegao, or \"dark skin\"). Use -\"tag\" to exclude a tag."
                  : "Search titles and keywords. Use quotes for phrases (\"red hair\") and -\"phrase\" to exclude them."))
                 .font(.subheadline).foregroundStyle(.secondary)
-            Button("Clear keywords") {
+            }
+            if !form.text.isEmpty || form.archiveCreatorReference != nil {
+                Button("Clear keywords") {
                 form.text = ""; form.archiveCreatorReference = nil; form.archiveCreatorLabel = nil
-            }.font(.caption).disabled(form.text.isEmpty && form.archiveCreatorReference == nil)
+                }.font(.subheadline).frame(minHeight: 44)
+            }
         }
     }
 
@@ -730,7 +733,9 @@ private struct RedgifsSearchNichePicker: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    Group {
                 Button {
                     selection = nil; dismiss()
                 } label: {
@@ -763,7 +768,7 @@ private struct RedgifsSearchNichePicker: View {
                 }
                 if searching {
                     if searchingDirectory || !hasCurrentResults && directoryError == nil {
-                        HStack { ProgressView(); Text("Searching all niches…") }
+                    CinemaLoader()
                     } else if let directoryError {
                         Text(directoryError).font(.caption).foregroundStyle(.secondary)
                         Button("Retry search") { searchRetry += 1 }
@@ -775,7 +780,7 @@ private struct RedgifsSearchNichePicker: View {
                     Text(error).font(.caption).foregroundStyle(.secondary)
                 }
                 if loading {
-                    HStack { ProgressView(); Text("Loading niches…") }
+                    CinemaLoader()
                 } else if hasMore {
                     Button(error == nil ? "Load more niches" : "Retry") {
                         Task { await loadNextPage() }
@@ -785,8 +790,17 @@ private struct RedgifsSearchNichePicker: View {
                     Text("No matching niches").foregroundStyle(.secondary)
                 }
                 }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(AppTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 16))
+                }.padding(.horizontal, 16)
             }
-            .searchable(text: $search, prompt: "Find a niche")
+            .background(AppTheme.background).tint(AppTheme.accent)
+            .safeAreaInset(edge: .top) {
+                CollectionSearchField(text: $search, placeholder: "Find a niche", identifier: "redgifs-niche-search")
+                    .padding(.horizontal, 16).padding(.vertical, 8).background(AppTheme.background)
+            }
             .navigationTitle("Choose a niche")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
