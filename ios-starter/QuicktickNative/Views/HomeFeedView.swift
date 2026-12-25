@@ -947,13 +947,8 @@ struct HomeFeedView: View {
                                                            excluded: current.excluded)
                                 Task { await store.refresh() }
                             } label: {
-                                if store.selectedProvider == .rule34 {
-                                    Text(theme.label).font(.subheadline.bold()).lineLimit(1)
-                                        .padding(.horizontal, 16).frame(minHeight: 44)
-                                        .background(selected ? AppTheme.accent : AppTheme.surface, in: Capsule())
-                                } else {
-                                    HomeArtworkChip(title: theme.label, imageURL: theme.imageURL, selected: selected)
-                                }
+                                HomeArtworkChip(title: theme.label, imageURL: theme.imageURL,
+                                                selected: selected)
                             }
                             .buttonStyle(QuicktickPressStyle())
                             .accessibilityLabel("Suggested theme: \(theme.label)")

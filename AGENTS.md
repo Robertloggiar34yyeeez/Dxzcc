@@ -1,6 +1,6 @@
 # AGENTS.md — QuickTick / STEAMNX2
 
-**Build 87 — OnlyBops controls and tag ranking, Wrapped playback.**
+**Build 88 — Restore cinematic topic artwork.**
 
 **Living engineering handoff.** Read this file before touching the repository. The actual remote source, checked-out commit, and GitHub Actions records override any stale status below. This file must change alongside every feature/fix and whenever new build or regression evidence is discovered.
 
@@ -26,6 +26,8 @@ Build 86 on PR #51 supersedes the historical table below. Parent d2eb4fa, run 51
 
 <!-- BEGIN LIVE STATUS -->
 **Snapshot: 25 December 2026 (Europe/Berlin), checked against GitHub.**
+
+Build 87 source `bd938d0b1879cb45dd7953342b39112c283a49c0` on PR #51, [workflow #967 / 51815083870 attempt 1](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51815083870), [job 160188795037](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51815083870/job/160188795037): archive, package and IPA upload passed (26–28); step 29 simulator compilation in progress at inspection. [Unsigned IPA 17861703215](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51815083870/artifacts/17861703215) listed, unexpired. No test or device pass verified. Build 88 is based on this exact head; new CI pending.
 
 | Item | Current value |
 |---|---|
@@ -228,3 +230,7 @@ RootView reserves actual dock height on nonimmersive screens. DownloadsFeedView 
 Build 86 source f6e317f, [job](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51798740641/job/160137472818) produced an unsigned IPA but steps 31 and 33 failed. Job log retrieval failed. Diagnose both simulator gates before release.
 
 HomeFeedView uses themed tabs, a stationary action bar above the dock, cached thumbnails, a shorter swipe delay, looping video and local OnlyBops tag ranking with creator and format fallback. NativeSearchBar updates niche search. ImmersiveFeedView reserves retry and action space. SupportingViews plays muted video on revealed Wrapped pages. Added synthetic tag coverage in NativeProviderAPITests. Static checks only. Verify Swift 6 compilation, live tag availability, swipe frame timing, compact and landscape layouts, Wrapped transitions and both simulator gates in CI/on device.
+
+## Build 88 · 25 December 2026
+
+HomeFeedView restores the exact pre-Build-86 suggested-theme row rendering via the existing HomeArtworkChip: 182 × 210 pt cards, artwork, gradient, rounded corners and selection border, with the original placeholder for missing artwork. Existing topic data, filtering, ranking, See more and image caching are unchanged. Static comparison confirms the restored row matches the historical d2eb4fa implementation and the card component is unchanged; version fields agree at 88. No local Swift/Xcode available. Verify artwork availability, selected state, horizontal scrolling, missing-art fallback, and small-device rendering in CI/on device. New CI pending.
