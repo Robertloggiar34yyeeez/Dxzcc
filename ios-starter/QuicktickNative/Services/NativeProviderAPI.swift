@@ -1490,17 +1490,21 @@ enum NativeProviderAPI {
             filtered.sort { (pornhubDurationSeconds($0["duration"]) ?? 0) > (pornhubDurationSeconds($1["duration"]) ?? 0) }
         }
         let posts = filtered.map { row -> Post in
-            let id = text(row["video_id"] ?? row["id"])
+            let watch = mediaURL(text(row["url"]).replacingOccurrences(of: "&amp;", with: "&"), provider: .pornhub)
+            let watchParts = watch.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+            let viewKey = watchParts?.queryItems?.first(where: { $0.name == "viewkey" })?.value
+            let rowID = text(row["video_id"] ?? row["id"])
+            let id = rowID.isEmpty ? (viewKey ?? "") : rowID
             let images = [text(row["default_thumb"]), text(row["thumb"]), text(row["hd_thumb"])]
                 + rows(row["thumbs"]).map { text($0["src"] ?? $0["url"]) }
             var posters: [String] = []
             for candidate in images where !candidate.isEmpty {
-                if let valid = mediaURL(candidate)?.absoluteString, !posters.contains(valid) { posters.append(valid) }
+                if let valid = pornhubPoster(candidate), !posters.contains(valid) { posters.append(valid) }
             }
             var post = Post(key: "pornhub:\(id)", id: id, provider: "Pornhub", score: number(row["views"]),
                             tags: strings(row["tags"]) + strings(row["categories"]),
                             previewUrl: posters.first ?? "", thumbUrl: posters.dropFirst().first ?? posters.first ?? "",
-                            pageUrl: text(row["url"]), type: "video")
+                            pageUrl: watch?.absoluteString ?? "", type: "video")
             // A category thumbnail is trustworthy only if the provider's
             // structured categories actually establish that membership.
             if let requested = selection.category.map({ String($0.dropFirst("category:".count)) }),
@@ -1640,6 +1644,19 @@ enum NativeProviderAPI {
 
     /// Extract only public listing metadata, not player scripts, cookies, or
     /// embedded media URLs. An unrecognized markup version fails explicitly.
+    static func pornhubPoster(_ raw: String) -> String? {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "\\/", with: "/")
+        guard value.hasPrefix("/") || value.hasPrefix("https://"),
+              let url = mediaURL(value, provider: .pornhub) else { return nil }
+        let path = url.path.lowercased()
+        guard !["mp4","m4v","mov","m3u8","webm","svg","gif"].contains(url.pathExtension.lowercased()),
+              !["placeholder","transparent","loading","blank","spacer"].contains(where: { path.contains($0) })
+        else { return nil }
+        return url.absoluteString
+    }
+
     static func pornhubHTMLPosts(_ html: String, filters: PornhubSearchFilters = PornhubSearchFilters()) -> [Post] {
         let blocks = matches(html,
             #"<li\b[^>]*(?:videoblock|videoBox)[^>]*>.*?</li>"#, group: 0)
@@ -1660,21 +1677,20 @@ enum NativeProviderAPI {
             let title = rawTitle.replacingOccurrences(of: "&amp;", with: "&")
                 .replacingOccurrences(of: "&quot;", with: "\"")
                 .replacingOccurrences(of: "&#39;", with: "'")
-            let posterCandidates = [#"data-thumb_url\s*=\s*["']([^"']+)["']"#,
-                          #"data-mediumthumb\s*=\s*["']([^"']+)["']"#,
-                          #"data-src\s*=\s*["']([^"']+)["']"#,
-                          #"data-original\s*=\s*["']([^"']+)["']"#,
-                          #"<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']"#]
-                .flatMap { matches(block, $0) }
-                .compactMap { mediaURL($0.replacingOccurrences(of: "&amp;", with: "&")) }
-                .filter { address in
-                    let path = address.path.lowercased()
-                    let ext = address.pathExtension.lowercased()
-                    return !["mp4", "m3u8", "webm", "svg", "gif"].contains(ext) &&
-                        !path.contains("placeholder") && !path.contains("transparent") &&
-                        !path.contains("loading") && !path.contains("blank")
+            var posterCandidates: [String] = []
+            for field in ["data-thumb_url", "data-thumb-url", "data-mediumthumb", "data-thumb",
+                          "data-src", "data-original", "data-lazy-src", "data-poster", "poster"] {
+                let pattern = #"\s"# + field + #"\s*=\s*["']([^"']+)["']"#
+                posterCandidates.append(contentsOf: matches(block, pattern).compactMap(pornhubPoster))
+            }
+            for set in matches(block, #"\s(?:data-)?srcset\s*=\s*["']([^"']+)["']"#) {
+                for entry in set.split(separator: ",") {
+                    if let url = entry.split(whereSeparator: { $0.isWhitespace }).first,
+                       let poster = pornhubPoster(String(url)) { posterCandidates.append(poster) }
                 }
-                .map(\.absoluteString)
+            }
+            posterCandidates += matches(block, #"<img\b[^>]*?\ssrc\s*=\s*["']([^"']+)["']"#)
+                .compactMap(pornhubPoster)
             let poster = posterCandidates.reduce(into: [String]()) { result, candidate in
                 if !result.contains(candidate) { result.append(candidate) }
             }
@@ -1729,6 +1745,12 @@ enum NativeProviderAPI {
            !definitions.isEmpty { return definitions }
         let normalized = html.replacingOccurrences(of: "\\/", with: "/")
             .replacingOccurrences(of: "\\\"", with: "\"")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&amp;", with: "&")
+        if let data = jsonFragment(normalized, after: "mediaDefinitions"),
+           let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]], !list.isEmpty {
+            return list
+        }
         let urls = matches(normalized, #"videoUrl\s*["']?\s*:\s*["'](https://[^"']+)["']"#)
         return urls.compactMap { raw -> [String: Any]? in
             guard let address = mediaURL(raw, provider: .pornhub) else { return nil }
@@ -1802,7 +1824,13 @@ extension NativeProviderAPI {
         // Only use this fallback for actual file/playlist paths, never an
         // HTML post page masquerading as a downloadable video.
         // This provider uses its stricter source/CDN validation below.
-        let direct = post.providerKey == .spankbang ? nil : mediaURL(post.mediaUrl, provider: post.providerKey)
+        var direct = post.providerKey == .spankbang ? nil : mediaURL(post.mediaUrl, provider: post.providerKey)
+        if post.type.lowercased() == "video", post.providerKey == .erome || post.providerKey == .pornhub,
+           let candidate = direct,
+           ["jpg", "jpeg", "png", "webp", "gif", "avif", "heic"].contains(candidate.pathExtension.lowercased()) ||
+            candidate.absoluteString == post.pageUrl {
+            direct = nil
+        }
         let directTypes: Set<String> = ["mp4", "m4v", "mov", "webm", "m3u8", "gif", "jpg", "jpeg", "png", "webp", "heic", "avif", "mp3", "m4a", "aac", "wav", "aiff", "caf", "flac", "ogg", "opus"]
         if post.providerKey == .hanime, let direct,
            HanimeGeneratedAPI.permittedStreamURL(direct) {
@@ -1886,7 +1914,9 @@ extension NativeProviderAPI {
             // The canonical watch URL can disappear while the first-party
             // embed still exposes an ordinary public media definition.
             // A 403/451 is deliberately NOT bypassed: respect provider access.
-            let encodedID = post.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? post.id
+            let pageParts = URLComponents(url: page, resolvingAgainstBaseURL: false)
+            let viewKey = pageParts?.queryItems?.first(where: { $0.name == "viewkey" })?.value ?? post.id
+            let encodedID = viewKey.addingPercentEncoding(withAllowedCharacters: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))) ?? post.id
             let pages = [page, try url("https://www.pornhub.com/embed/\(encodedID)"),
                          try url("https://pornhub.com/embed/\(encodedID)")]
             for candidatePage in pages {
@@ -1918,7 +1948,9 @@ extension NativeProviderAPI {
                                                       provider: provider, headers: cookieHeaders(credentials),
                                                       cachePolicy: .reloadIgnoringLocalCacheData) }
                     catch APIError.providerStatus(.pornhub, let status) where status == 404 || status == 410 { continue }
-                    let list = rows(try JSONSerialization.jsonObject(with: details))
+                    guard let payload = try? JSONSerialization.jsonObject(with: details) else { continue }
+                    let wrapped = payload as? [String: Any]
+                    let list = rows(wrapped?["mediaDefinitions"] ?? wrapped?["videos"] ?? payload)
                         .sorted { number($0["quality"]) > number($1["quality"]) }
                     if let media = list.compactMap(pornhubDeclaredMedia).first {
                         return media
@@ -2019,7 +2051,12 @@ enum EromePublicCatalog {
         let parameters: [URLQueryItem] = (terms.isEmpty ? [] : [.init(name: "q", value: terms)])
             + [.init(name: "page", value: String(page))]
         let address = try NativeProviderAPI.url(origin.absoluteString + route, parameters)
-        let html = try await pageHTML(session: session, url: address)
+        var search = URLComponents(url: address, resolvingAgainstBaseURL: false)
+        if terms.contains("+") {
+            let encoded = search?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            search?.percentEncodedQuery = encoded
+        }
+        let html = try await pageHTML(session: session, url: search?.url ?? address)
         let summaries = albumSummaries(html)
         // Home used to return only album posters when summaries existed,
         // so videos were invisible until entering Immersive. Resolve a bounded
@@ -2048,7 +2085,7 @@ enum EromePublicCatalog {
         // Hydrate only a small first deck. Requesting 32 albums (often 32
         // HTML pages plus 32 hidden browser fallbacks) made Erome painfully
         // slow to open, especially on iPad. Users can page for more clips.
-        let selected = Array(albums.prefix(immersive ? 16 : 9))
+        let selected = Array(albums.prefix(terms.isEmpty ? (immersive ? 16 : 9) : 24))
         var items: [Post] = []
         var albumFailure: String?
         var successfulAlbums = 0
@@ -2074,8 +2111,8 @@ enum EromePublicCatalog {
             if albumFailure == nil { albumFailure = fetched.compactMap { $0.2 }.first }
             // An immersive page needs playable media, not every image in a
             // large album. Stop after a useful initial deck to save data.
-            if immersive && items.count >= 3 { break }
-            if !immersive && items.filter({ $0.type == "video" }).count >= 3 { break }
+            if items.lazy.filter({ $0.type == "video" }).prefix(3).count == 3 { break }
+            if start >= 6 && items.contains(where: { $0.type == "video" }) { break }
         }
         try Task.checkCancellation()
         if successfulAlbums == 0, let albumFailure {
@@ -2087,7 +2124,7 @@ enum EromePublicCatalog {
         let hasMore = hasNextPage(html) || albums.count >= 24
         // Keep video cards ahead of photo-only albums in Home, so users see
         // real playable clips rather than a wall of unresolved covers.
-        let ordered = immersive ? items : items.sorted { left, right in
+        let ordered = items.sorted { left, right in
             (left.type == "video" ? 1 : 0) > (right.type == "video" ? 1 : 0)
         }
         return NativeProviderAPI.page(ordered, hasMore: hasMore, query: query, immersive: immersive)
@@ -2100,12 +2137,14 @@ enum EromePublicCatalog {
         }
         let media = try await albumPosts(session: session, url: album)
         let albumFallback = post.id == albumID
-            ? (post.isImmersiveMedia ? media.first(where: { $0.isImmersiveMedia }) : media.first)
+            ? (post.type == "video" ? media.first(where: { $0.type == "video" }) : media.first)
             : nil
-        guard let current = media.first(where: { $0.id == post.id }) ?? albumFallback else {
+        guard let current = media.first(where: { $0.id == post.id }) ?? albumFallback,
+              post.type != "video" || current.type == "video" else {
             throw APIError.server("This Erome media item is no longer available on its public album page.")
         }
-        return ResolvedMedia(mediaUrl: current.mediaUrl, type: current.type)
+        let hls = URL(string: current.mediaUrl)?.pathExtension.lowercased() == "m3u8"
+        return ResolvedMedia(mediaUrl: current.mediaUrl, type: hls ? "hls" : current.type)
     }
 
     static func hasNextPage(_ html: String) -> Bool {
@@ -2200,13 +2239,19 @@ enum EromePublicCatalog {
         let videos = NativeProviderAPI.matches(html, #"<video\b[^>]*>[\s\S]*?</video>"#, group: 0)
         for video in videos {
             let sources = NativeProviderAPI.matches(video, #"<source\b[^>]*>"#, group: 0)
-            let declared = [attribute(video, "src")].compactMap { $0 }
-                + sources.compactMap { attribute($0, "src") }
+            // Inspect each tag separately. A placeholder src must not hide data-src.
+            let opening = String(video.prefix(while: { $0 != ">" }))
+            var declared: [String] = []
+            for tag in sources + [opening] {
+                for name in ["data-src", "data-video-src", "data-original", "src"] {
+                    if let value = attribute(tag, name) { declared.append(value) }
+                }
+            }
             guard let media = declared.compactMap(mediaURL).first(where: {
                 $0.host?.hasPrefix("v") == true &&
-                    ["mp4", "m4v", "mov"].contains($0.pathExtension.lowercased())
+                    ["mp4", "m4v", "mov", "m3u8"].contains($0.pathExtension.lowercased())
             }) else { continue }
-            let poster = attribute(video, "poster") ??
+            let poster = attribute(opening, "data-poster") ?? attribute(opening, "poster") ??
                 NativeProviderAPI.matches(decode(video), #"["']poster["']\s*:\s*["']([^"']+)["']"#).first
             let preview = poster.flatMap(mediaURL)?.absoluteString ?? thumbnail
             if let post = makePost(media, kind: "video", preview: preview) { result.append(post) }
@@ -2255,8 +2300,9 @@ enum EromePublicCatalog {
 
     private static func albumURL(_ raw: String) -> URL? {
         guard let url = URL(string: decode(raw), relativeTo: origin)?.absoluteURL,
-              url.scheme == "https", url.host == origin.host, albumID(url) != nil else { return nil }
-        return url
+              url.scheme == "https", ["erome.com", "www.erome.com"].contains(url.host ?? ""),
+              let id = albumID(url) else { return nil }
+        return origin.appendingPathComponent("a").appendingPathComponent(id)
     }
 
     private static func albumID(_ url: URL) -> String? {
@@ -2273,7 +2319,7 @@ enum EromePublicCatalog {
 
     private static func mediaURL(_ raw: String) -> URL? {
         guard let url = NativeProviderAPI.mediaURL(decode(raw), provider: .erome), let host = url.host else { return nil }
-        let parts = host.split(separator: ".")
+        let parts = host.lowercased().split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 3, parts[1] == "erome", parts[2] == "com",
               let first = parts.first, first.count > 1, first.first == "s" || first.first == "v",
               first.dropFirst().allSatisfy(\.isNumber) else { return nil }

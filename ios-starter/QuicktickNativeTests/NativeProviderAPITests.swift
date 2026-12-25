@@ -197,11 +197,19 @@ private final class NativeProviderProtocol: URLProtocol, @unchecked Sendable {
         else if host == "www.erome.com", ["/explore", "/explore/new", "/search"].contains(path) {
             let search = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
                 .first(where: { $0.name == "q" })?.value
-            payload = search == "summary-video"
-                ? #"<html><div id="albums"><div class="album"><a class="album-title" href="/a/ABC123">City portrait</a><img class="album-thumbnail" src="https://s7.erome.com/123/ABC123/poster.jpg"><span class="album-videos">1</span></div></div></html>"#
-                : search == "mixed-albums"
-                ? #"<html><div id="albums"><div class="album"><a class="album-title" href="/a/IMGONLY">Photo set</a><img class="album-thumbnail" src="https://s7.erome.com/123/ABC123/poster.jpg"></div><a class="album-link" href="/a/ABC123">Video not in summaries</a></div></html>"#
-                : #"<html><div id="albums"><a class="album-link" href="/a/ABC123">Album</a><a href="https://evil.invalid/a/FAKE" class="album-link">Do not read</a><a class="album-link" href="/a/ABC123">Duplicate</a></div></html>"#
+            if search == "late-video" {
+                let photos = (1...9).map { "<a href='/a/PHOTO\($0)'>Photo</a>" }.joined()
+                payload = photos + "<a href='/a/ABC123'>Clip</a>"
+            } else {
+                payload = search == "summary-video"
+                    ? #"<html><div id="albums"><div class="album"><a class="album-title" href="/a/ABC123">City portrait</a><img class="album-thumbnail" src="https://s7.erome.com/123/ABC123/poster.jpg"><span class="album-videos">1</span></div></div></html>"#
+                    : search == "mixed-albums"
+                    ? #"<html><div id="albums"><div class="album"><a class="album-title" href="/a/IMGONLY">Photo set</a><img class="album-thumbnail" src="https://s7.erome.com/123/ABC123/poster.jpg"></div><a class="album-link" href="/a/ABC123">Video not in summaries</a></div></html>"#
+                    : #"<html><div id="albums"><a class="album-link" href="/a/ABC123">Album</a><a href="https://evil.invalid/a/FAKE" class="album-link">Do not read</a><a class="album-link" href="/a/ABC123">Duplicate</a></div></html>"#
+            }
+        }
+        else if host == "www.erome.com", path.hasPrefix("/a/PHOTO") {
+            payload = #"<div class="img"><img src="https://s7.erome.com/test/pic.jpg"></div>"#
         }
         else if host == "www.erome.com", path == "/a/ABC123" {
             payload = #"<html><head><title>City portrait - Erome</title><meta property="og:image" content="https://s7.erome.com/123/ABC123/poster.jpg"></head><body><video data-setup='{&quot;poster&quot;:&quot;https://s7.erome.com/123/ABC123/poster.jpg&quot;}'><source src="https://v12.erome.com/123/ABC123/clip_720p.mp4" type="video/mp4"></video><div class="img"><img data-src="https://s7.erome.com/123/ABC123/photo.jpg"></div><div class="img"><img data-src="https://evil.invalid/malicious.jpg"></div></body></html>"#
@@ -396,10 +404,15 @@ private final class NativeProviderProtocol: URLProtocol, @unchecked Sendable {
             }
             let fallback = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "viewkey" && $0.value == "fallback" } == true
             let opaque = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "viewkey" && $0.value == "opaque" } == true
-            payload = fallback ? #"<script>var player={"mediaDefinitions":[{"format":"mp4","quality":"1080","videoUrl":"https://www.pornhub.com/removed-definition"},{"format":"hls","quality":"720","videoUrl":"https://cdn.pornhub.com/valid.m3u8"}]};</script>"#
-                : opaque ? #"<script>var player={"mediaDefinitions":[{"format":"hls","quality":"1080","videoUrl":"https://vid-cdn.phncdn.com/signed/abc123?expires=123&token=xyz"}]};</script>"#
-                : #"<script>var player={"mediaDefinitions":[{"format":"mp4","quality":"1080","videoUrl":"https://cdn.pornhub.com/full.mp4"}]};</script>"#
+            if url.query == "viewkey=badmetadata" {
+                payload = #"<script>var player={"mediaDefinitions":[{"quality":1080,"videoUrl":"https://www.pornhub.com/bad-metadata"},{"quality":720,"videoUrl":"https://cdn.pornhub.com/next.mp4"}]}</script>"#
+            } else {
+                payload = fallback ? #"<script>var player={"mediaDefinitions":[{"format":"mp4","quality":"1080","videoUrl":"https://www.pornhub.com/removed-definition"},{"format":"hls","quality":"720","videoUrl":"https://cdn.pornhub.com/valid.m3u8"}]};</script>"#
+                    : opaque ? #"<script>var player={"mediaDefinitions":[{"format":"hls","quality":"1080","videoUrl":"https://vid-cdn.phncdn.com/signed/abc123?expires=123&token=xyz"}]};</script>"#
+                    : #"<script>var player={"mediaDefinitions":[{"format":"mp4","quality":"1080","videoUrl":"https://cdn.pornhub.com/full.mp4"}]};</script>"#
+            }
         }
+        else if path == "/bad-metadata" { payload = "<html>Unavailable</html>" }
         else if path == "/embed/watch-missing" {
             payload = #"<script>var player={"mediaDefinitions":[{"format":"hls","quality":"720","videoUrl":"https://cdn.pornhub.com/embed-valid.m3u8"}]};</script>"#
         }
@@ -635,6 +648,45 @@ final class NativeProviderAPITests: XCTestCase {
                       "Scrolling past an Erome album summary must not begin video resolution")
         XCTAssertEqual(summaries.first?.caption, "City portrait")
         XCTAssertEqual(summaries.first?.creator, "Creator")
+    }
+
+    func testEromeSearchFindsClipAfterNinePhotoAlbums() async throws {
+        let (api, session) = client(); defer { session.invalidateAndCancel() }
+        let query = ParsedQuery(included: ["late-video"], excluded: [])
+        let result = try await api.posts(provider: .erome, query: query, page: 1)
+        XCTAssertEqual(result.items.first?.id, "ABC123:clip_720p.mp4")
+    }
+
+    func testEromeLazySourcesAndCanonicalSearchLinks() throws {
+        let listing = #"<a href="https://erome.com/a/ABC123?ref=search">Album</a><a href="/a/ABC123">Duplicate</a>"#
+        let albums = EromePublicCatalog.albumLinks(listing)
+        XCTAssertEqual(albums.map(\.absoluteString), ["https://www.erome.com/a/ABC123"])
+        let html = #"<video data-poster="//s7.erome.com/p.jpg"><source src="blank" data-src="//v12.erome.com/real.mp4?a=1&amp;b=2"></video>"#
+        let rows = EromePublicCatalog.albumMedia(html, albumURL: try XCTUnwrap(albums.first))
+        XCTAssertEqual(rows.first?.mediaUrl, "https://v12.erome.com/real.mp4?a=1&b=2")
+        XCTAssertEqual(rows.first?.previewUrl, "https://s7.erome.com/p.jpg")
+    }
+
+    func testEromeRestoredPosterResolvesVideo() async throws {
+        let (api, session) = client(); defer { session.invalidateAndCancel() }
+        let post = Post(key: "erome:ABC123", id: "ABC123", provider: Provider.erome.rawValue,
+                        mediaUrl: "https://s7.erome.com/poster.jpg", type: "video")
+        let resolved = try await api.resolveMedia(post)
+        XCTAssertTrue(resolved.mediaUrl.hasSuffix("clip_720p.mp4"))
+    }
+
+    func testPornhubLazyPosterAndSrcset() {
+        let html = #"<li class="videoblock" data-video-vkey="test123"><img src="/blank.gif" data-lazy-src="//img.phncdn.com/poster.jpg?a=1&amp;b=2" srcset="/other.webp 2x"></li>"#
+        let post = NativeProviderAPI.pornhubHTMLPosts(html).first
+        XCTAssertEqual(post?.previewUrl, "https://img.phncdn.com/poster.jpg?a=1&b=2")
+        XCTAssertEqual(post?.thumbUrl, "https://www.pornhub.com/other.webp")
+    }
+
+    func testPornhubInvalidMetadataTriesNextStream() async throws {
+        let (api, session) = client(); defer { session.invalidateAndCancel() }
+        let post = Post(key: "pornhub:badmetadata", id: "badmetadata", provider: "Pornhub", type: "video")
+        let resolved = try await api.resolveMedia(post)
+        XCTAssertEqual(resolved.mediaUrl, "https://cdn.pornhub.com/next.mp4")
     }
 
     func testEromeMixedAlbumAnchorStylesAndNestedVideoBadge() {
