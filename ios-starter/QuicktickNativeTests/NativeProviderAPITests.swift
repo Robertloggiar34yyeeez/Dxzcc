@@ -2773,3 +2773,26 @@ final class NativeProviderAPITests: XCTestCase {
 }
 
 
+
+final class OnlyBopsTests: XCTestCase {
+    func testCatalog() throws {
+        let data = Data(#"{"files":[{"folder":"A","name":"v.mp4","src":"/v","thumb":"/t","fallbackSrc":"/alt"},{"folder":"A","name":"v.mp4","src":"/duplicate"},{"folder":"B","name":"v.mp4","src":"file:///x"},{"folder":"B","name":"i.jpg","src":"/i"}]}"#.utf8)
+        let rows = try OnlyBopsCatalog.parse(data)
+        XCTAssertEqual(rows.count, 2)
+        let video = try XCTUnwrap(rows.first)
+        XCTAssertTrue(video.video)
+        XCTAssertEqual(video.source.absoluteString, "https://onlybops.xyz/v")
+        XCTAssertEqual(video.backup?.path, "/alt")
+        XCTAssertEqual(video.thumb?.path, "/t")
+        XCTAssertEqual(try OnlyBopsCatalog.parse(data, folder: "B").map(\.name), ["i.jpg"])
+    }
+
+    func testCreator() throws {
+        let url = OnlyBopsCatalog.endpoint("list", folder: "A+B & C")
+        XCTAssertTrue(url.absoluteString.contains("A%2BB%20%26%20C"))
+        let data = Data(#"{"files":[{"name":"clip.mov","src":"/preview-media?name=clip.mov"}]}"#.utf8)
+        let rows = try OnlyBopsCatalog.parse(data, folder: "A")
+        XCTAssertEqual(rows.first?.preview, true)
+        XCTAssertEqual(rows.first?.folder, "A")
+    }
+}
