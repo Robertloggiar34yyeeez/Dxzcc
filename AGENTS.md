@@ -1,6 +1,6 @@
 # AGENTS.md — QuickTick / STEAMNX2
 
-**Build 83 — Erome search playback and Pornhub poster/stream fallbacks. CI and device checks pending.**
+**Build 84 — OnlyBops in Home. CI and device checks pending.**
 
 **Living engineering handoff.** Read this file before touching the repository. The actual remote source, checked-out commit, and GitHub Actions records override any stale status below. This file must change alongside every feature/fix and whenever new build or regression evidence is discovered.
 
@@ -28,7 +28,8 @@ The user's priorities are native playback, fast first paint, responsive scrollin
 | Item | Current value |
 |---|---|
 | Repo | [Robertloggiar34yyeeez/Dxzcc](https://github.com/Robertloggiar34yyeeez/Dxzcc) |
-| Active branch | `fix/quicktick-build83-erome-pornhub` stacked on #48 at 1f6a9b500a265f783b4bf3b7d2c89228b4a62781 |
+| Active branch | fix/quicktick-build84-native-home stacked on #49 at 33a7ee4f58c11224d2850b75cf6a49438bfe20e0 |
+| Build 83 CI | #963 / 51782066232, attempt unknown, IPA uploaded, step 29 compiling simulator tests. |
 | Build 82 CI | #962 / 51780997723, step 24 resolving packages, attempt unknown, no artifacts at inspection. |
 | Build 82 branch | `feat/quicktick-build82-onlybops` stacked on #47 at dba4ff9156f4e19ae9c519550129c15f589bca28 |
 | Parent CI | #961 / 51772445340, job 160052806993, step 31 running, IPA 17845425089 available. Attempt unknown. |
@@ -208,3 +209,6 @@ Home provider menu → OnlyBops opens a native SwiftUI screen. Public newest/tre
 
 ### Build 83
 Erome search scans up to 24 album links in batches of three, recognizes lazy video sources and canonicalizes album URLs. Only settled active cards resolve previews automatically. Pornhub handles lazy posters, srcset, encoded definitions and malformed metadata. Five synthetic tests added. Verify device playback, real search results, swipe cancellation and thumbnail loads. No live provider validation yet.
+
+### Build 84
+HomeFeedView switches to a native OnlyBops catalog in place. Home's underlying provider remains selected for return. No shared likes, downloads or recommendation integration yet. Test pagination merging in NativeProviderAPITests and verify rapid swipes, creator changes, long names, dock clearance and playback on iPhone/iPad. No local Xcode or live playback verification.
