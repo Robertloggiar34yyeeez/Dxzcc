@@ -1,6 +1,6 @@
 # AGENTS.md — QuickTick / STEAMNX2
 
-**Build 79 — Run #959 failed at iPhone tests (attempt 1). Device verification pending.**
+**Build 81 — Resolve Coomer creator names before submitting. CI and device verification pending.**
 
 **Living engineering handoff.** Read this file before touching the repository. The actual remote source, checked-out commit, and GitHub Actions records override any stale status below. This file must change alongside every feature/fix and whenever new build or regression evidence is discovered.
 
@@ -28,12 +28,16 @@ The user's priorities are native playback, fast first paint, responsive scrollin
 | Item | Current value |
 |---|---|
 | Repo | [Robertloggiar34yyeeez/Dxzcc](https://github.com/Robertloggiar34yyeeez/Dxzcc) |
-| Active branch | `feat/quicktick-build62-mega-gallery` |
-| Pull request | [#46](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/46), open, unmerged |
-| PR base | `fix/quicktick-build57-media-search` |
-| Latest app-source commit | [b5575cb](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/b5575cbbcee1b5a33e83c98bbc438180fc004699) |
-| Version / build | 1.4 / 79 (verified in `project.yml` and both app project configurations) |
-| Latest native iOS workflow | [#959 / 51752654774](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774), attempt 1, [ios · 159988904692](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/job/159988904692). Swift/project validation (6) and package resolution (24) passed. Archive, packaging, IPA upload, simulator compilation and unit gate passed (26–30). First failure at iPhone step 31. iPad (33) and screenshot export (34) passed. [Unsigned IPA](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/artifacts/17837147711) listed, unexpired. |
+| Active branch | `feat/quicktick-build80-archive-pager` |
+| Pull request | [#47](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/47), open, unmerged |
+| Build 81 source | `59856fab86a67045a8ae896c97b1b03e2c41678e` |
+| Build 80 source | [1b3a36c](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/1b3a36c1c0b798e4c6fa8d44fe16d132eee4d09c) |
+| Native iOS | [#960 / 51759274264](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51759274264), Build 80 job 160010429105 failed in iPhone tests. IPA 17839203573 uploaded. Log 17841724628 shows five passing Coomer tests and failures in immersive snapping, download actions, hiding AI and edge navigation. Native results 17842308850. |
+| Parent pull request | [#46](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/46), open, unmerged |
+| PR base | `feat/quicktick-build62-mega-gallery` |
+| Parent app-source commit | [b5575cb](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/b5575cbbcee1b5a33e83c98bbc438180fc004699) |
+| Version / build | 1.4 / 81 (verified in `project.yml` and both app project configurations) |
+| Parent native iOS workflow | [#959 / 51752654774](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774), attempt 1, [ios · 159988904692](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/job/159988904692). Swift/project validation (6) and package resolution (24) passed. Archive, packaging, IPA upload, simulator compilation and unit gate passed (26–30). First failure at iPhone step 31. iPad (33) and screenshot export (34) passed. [Unsigned IPA](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/artifacts/17837147711) listed, unexpired. |
 | Runner / toolchain | Apple Silicon `macos-15`, Xcode 26.3 (workflow also allows `macos-26`) |
 | Build 77 job | [ios · 159631887019](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095/job/159631887019), attempt 1 |
 | Build 77 last observed gate / first failure | Archive, packaging, IPA upload and simulator test compilation passed (26–29). First failure at step 30 (`Native unit tests gate`) on 24 Dec 2026 at 19:18:37 UTC. iPhone tests cancelled (31), iPad skipped (33). Run cancelled. |
@@ -41,6 +45,8 @@ The user's priorities are native playback, fast first paint, responsive scrollin
 | Last earlier observed IPA | [#951](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51573373629) had an unsigned IPA artifact, but unit and iPhone UI test gates failed |
 
 Recent runs (numbers are workflow run numbers, not app builds):
+
+- 25 Dec 2026 · `b5575cb` · [#959 attempt 1](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/attempts/1) passed steps 26–30, including the unit gate that failed on #957. Run and job failed first at step 31 (Build and test native iOS app). iPad and screenshot export passed. Job log unavailable here. IPA, iPhone log and native results verified by metadata only. Identify the failing test or launch error before changing code, confirm iOS 26 runtime and review screenshots and device behavior.
 
 | Build / run | Observed outcome |
 |---|---|
@@ -53,7 +59,7 @@ Recent runs (numbers are workflow run numbers, not app builds):
 | 72 / [#952](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51594231169) | Run failure, iOS job cancelled; no steps returned. |
 | [#951](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51573373629) | Native unit and iPhone UI gates failed. Log download was unavailable on this check; test artifacts still existed at check time. |
 
-Inspect [iphone-test-log](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/artifacts/17840028780) and [native-test-results](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/artifacts/17840836910) for the first iPhone error and simulator runtime. Both listed, unexpired. Review exported screenshots and verify on device. #957 native-test-results (17799354260) confirms dyld aborted before XCTest on iOS 18.5 because /usr/lib/swift/libswiftWebKit.dylib was missing. #958 had no recorded steps.
+Confirm archive, IPA upload and simulator compilation (26–29). Check simulator runtime and launch on Build 79, then verify all unit and UI gates. #957 native-test-results (17799354260) confirms dyld aborted before XCTest on iOS 18.5 because /usr/lib/swift/libswiftWebKit.dylib was missing. #958 had no recorded steps.
 
 Historical README badges and GITHUB-BUILD-STATUS.md are older snapshots. Do not infer current build or branch from them. A docs-only commit may be newer than the app-source commit above; verify its diff and identify the source actually tested by CI.
 <!-- END LIVE STATUS -->
@@ -125,6 +131,8 @@ Validation checklist:
 
 ## 6. Recent implementation record and unresolved verification
 
+Build 81 on PR #47. Test typing user1 and pressing Return before predictions on both tabs. Only submit a unique creator route, retain exclusions, and clear previous posts on commit even if loading fails. Check ambiguous names, missing names, provider denial, changing text during lookup and pagination. Verify keyword mode rejects unrelated rows. Build 80 source and CI are recorded above.
+
 | Build | Landed changes | Verification / next check |
 |---|---|---|
 | 72–73 | Adjacent poster warming, inactive-player release, selected-page-only folder gallery, cancellation on fast swipes, local still originals and first-frame video artwork, action reachability and search improvements. | Recheck swipe/vertical scroll, real authorized folder playback, offline complete files, first-frame generation, filters and memory. No global player/memory ceiling established. |
@@ -183,4 +191,10 @@ When a build fails, inspect the run's head SHA, run attempt, job status, runner 
 SupportingViews, AppStore and ImmersiveFeedView fit foreground previews, mix stills with video posters and show session views separately from liked tag rankings. Up to 80 previewable views remain in memory until reset or exit. HomeFeedView, QuicktickAPIClient and NativeProviderAPI load archive details on expansion, include sibling images and alternate file arrays, and preserve Pawchive source-only posts. Added synthetic NativeProviderAPITests. CI selects the newest available iOS 26 simulator for each device class after #957. Check simulator boot, recap layout, filters and attachment selection on device. No local Xcode available.
 
 
-- 25 Dec 2026 · `b5575cb` · [#959 attempt 1](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/attempts/1) passed steps 26–30, including the unit gate that failed on #957. Run and job failed first at step 31 (Build and test native iOS app). iPad and screenshot export passed. Job log unavailable here. IPA, iPhone log and native results verified by metadata only. Identify the failing test or launch error before changing code, confirm iOS 26 runtime and review screenshots and device behavior.
+- 25 Dec 2026 · `b5575cb` · [#959 attempt 1](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/attempts/1) reached archive after successful package resolution. No failed step observed. Verify IPA availability, iOS 26 launch, unit and both UI gates, then review screenshots and device behavior.
+
+### Build 80
+
+HomeFeedView groups visible Coomer and Pawchive images and videos in source order, preserving filters and separate audio. PostCardView centers Home media, uses a shared selection in inline and fullscreen pagers and mounts only the selected expanded player. NativeProviderAPITests covers mixed rows and singletons. Based on #46 a320ef0. No local Swift toolchain. Verify horizontal paging, zoom, returning to the same page, centered portrait media and vertical feed pagination on iPhone and iPad.
+
+Coomer Search defaults to Creators only. Disable this toggle for general keyword searches. NativeSearchBar, NativeProviderAPI and AppStore preserve creator routes with extra terms, validate service and user on refresh and pagination, and prevent unrelated warm fallback. Added synthetic pagination and identity checks. Verify live directory availability and search results on device.

@@ -2629,7 +2629,9 @@ extension NativeProviderAPI {
         if isSearch && pageIndex >= 60 { return PostPage(items: [], hasMore: false) }
         let offset = pageIndex % 60 * 50
         var parameters: [URLQueryItem] = [.init(name: "o", value: String(offset))]
-        let creator = videoTerms == nil && terms.count == 1 ? archiveCreatorRoute(terms[0]) : nil
+        let routes = terms.compactMap { archiveCreatorRoute($0) }
+        guard routes.count <= 1 else { return PostPage(items: [], hasMore: false) }
+        let creator = routes.first
         if creator == nil, !terms.isEmpty {
             parameters.append(.init(name: "q", value: provider == .pawchive && videoTerms == nil
                 ? terms.joined(separator: " ").replacingOccurrences(of: "_", with: " ")
@@ -2707,7 +2709,9 @@ extension NativeProviderAPI {
             (raw, total) = try decode(recent)
             usedFallback = true
         }
-        let localTerms = creator == nil && (usedFallback || (provider == .pawchive && videoTerms == nil)) ? terms : []
+        let localTerms = creator != nil
+            ? terms.filter { archiveCreatorRoute($0) == nil }
+            : ((usedFallback || provider == .coomer || (provider == .pawchive && videoTerms == nil)) ? terms : [])
         // Reuse the formatter for all rows on this page, rather than constructing one per post.
         let dateFormatter = ISO8601DateFormatter()
         let visible = raw.flatMap { row -> [Post] in
@@ -2730,6 +2734,15 @@ extension NativeProviderAPI {
     static func archiveUserID(_ post: [String: Any]) -> String {
         let user = text(post["user"])
         return user.isEmpty ? text(post["user_id"]) : user
+    }
+
+    static func matchesSelectedCreator(_ post: Post, query: ParsedQuery) -> Bool {
+        guard post.providerKey == .coomer else { return true }
+        return query.included.allSatisfy { term in
+            guard let creator = archiveCreatorRoute(term) else { return true }
+            guard let route = archivePostRoute(post) else { return false }
+            return route.service.lowercased() == creator.service.lowercased() && route.user == creator.id
+        }
     }
 
     static func archiveRowMatchesCreator(_ row: [String: Any], service: String, id: String) -> Bool {

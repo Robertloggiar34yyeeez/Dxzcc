@@ -17,6 +17,10 @@ struct PostCardView: View {
     var onDelete: (() -> Void)?
     // Home owns its full-image cover so feed refreshes cannot unmount it.
     // Other callers (Downloads/Favorites) retain their local presentation.
+    var galleryPages: [Post] = []
+    @State private var gallerySelection: String?
+    @State private var galleryExpanded = false
+    private var hasGallery: Bool { galleryPages.count > 1 }
     var onOpenFullImage: (() -> Void)?
     @State private var showLinkedGallery = false
     @State private var inlineAttachment: Post?
@@ -54,7 +58,7 @@ struct PostCardView: View {
     // The card retains its identity for visibility, watch history and the
     // player pool, while the exact selected sibling supplies the media URL.
     private var automaticAttachment: Post? {
-        guard autoplayVideos, store.inlinePlaybackID == post.stableID,
+        guard !hasGallery, autoplayVideos, store.inlinePlaybackID == post.stableID,
               let video = post.automaticPreviewVideo else { return nil }
         return selectedAttachment(video)
     }
@@ -63,7 +67,7 @@ struct PostCardView: View {
     // A directly attached video should not be replaced with a linked-folder
     // placeholder. The folder action still opens independently linked media.
     private var usesLinkedGallery: Bool {
-        fullBleed && post.hasMegaFolder == true &&
+        !hasGallery && fullBleed && post.hasMegaFolder == true &&
         post.type.lowercased() != "video" && post.primaryVideoAttachment == nil
     }
     private var playbackOwner: String { offline ? "downloads" : (playbackTab == 2 ? "favorites" : "home") }
@@ -111,7 +115,7 @@ struct PostCardView: View {
         }
     }
     private var playbackTaskID: String {
-        "\(store.inlinePlaybackID ?? ""): \(store.pausedPlaybackID ?? ""): \(store.isForeground): \(store.isStudioPresented): \(store.activeTab): \(offline ? "offline" : store.feedRevision.uuidString):\(store.isManualVisualScanRunning):\(autoplayVideos):\(skipVideoIntros):\(skipHavenIntros):\(skipHanimeIntros):\(mediaStreamRetry):\(manualPlaybackRequested):\(showLinkedGallery):\(playbackPost.stableID)"
+        "\(hasGallery):\(store.inlinePlaybackID ?? ""): \(store.pausedPlaybackID ?? ""): \(store.isForeground): \(store.isStudioPresented): \(store.activeTab): \(offline ? "offline" : store.feedRevision.uuidString):\(store.isManualVisualScanRunning):\(autoplayVideos):\(skipVideoIntros):\(skipHavenIntros):\(skipHanimeIntros):\(mediaStreamRetry):\(manualPlaybackRequested):\(showLinkedGallery):\(playbackPost.stableID)"
     }
 
     var body: some View {
@@ -265,7 +269,7 @@ struct PostCardView: View {
                 // Images, comics and audio cards have no inline
                 // video player to reconcile on each global playback change.
                 guard !Task.isCancelled else { return }
-                guard !showLinkedGallery, !usesLinkedGallery else { stopPlayback(); return }
+                guard !hasGallery, !showLinkedGallery, !usesLinkedGallery else { stopPlayback(); return }
                 guard post.isImmersiveMedia || displaysVideo else { stopPlayback(); return }
                 guard store.inlinePlaybackID == post.stableID, store.activeTab == playbackTab, store.isForeground, !store.isStudioPresented, !store.isManualVisualScanRunning else { stopPlayback(); return }
                 guard autoplayVideos || manualPlaybackRequested else { stopPlayback(); return }
@@ -294,7 +298,16 @@ struct PostCardView: View {
     }
 
     @ViewBuilder private var cardMedia: some View {
-        if usesLinkedGallery {
+        if hasGallery {
+            ArchivePostPager(pages: galleryPages, selection: $gallerySelection, expanded: false) {
+                galleryExpanded = true
+            }
+            .fullScreenCover(isPresented: $galleryExpanded) {
+                ArchivePostPager(pages: galleryPages, selection: $gallerySelection, expanded: true) {}
+                    .background(Color.black.ignoresSafeArea())
+                    .environmentObject(store)
+            }
+        } else if usesLinkedGallery {
             // The Home visibility selector activates one linked-media card.
             // Keep the original cover on inactive cards and never put a tap
             // interception layer over the horizontally swipeable gallery.
@@ -309,8 +322,8 @@ struct PostCardView: View {
 
     private var cardContent: some View {
         VStack(spacing: 0) {
-            cardMedia.frame(width: usesLinkedGallery ? available.width : mediaSize.width,
-                            height: usesLinkedGallery ? nil : mediaSize.height).clipped().contentShape(Rectangle())
+            cardMedia.frame(width: hasGallery || usesLinkedGallery ? available.width : mediaSize.width,
+                            height: hasGallery ? min(available.width * 1.25, available.height * 0.76) : (usesLinkedGallery ? nil : mediaSize.height)).clipped().contentShape(Rectangle())
                 .background {
                     if playbackTab == 0 || playbackTab == 2 {
                         GeometryReader { geometry in
@@ -398,7 +411,7 @@ struct PostCardView: View {
                     if post.hasMegaFolder == true {
                         ActionIcon(title: "Linked downloads", symbol: "folder") { openLinkedGallery() }
                     } else {
-                        FeedDownloadControl(manager: store.downloads, post: post)
+                        FeedDownloadControl(manager: store.downloads, post: galleryPages.first { $0.stableID == gallerySelection } ?? galleryPages.first ?? post)
                     }
                     ActionIcon(title: "Comments", symbol: "bubble.left") { comments = true }
                     }
@@ -406,7 +419,7 @@ struct PostCardView: View {
             }
             .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 7)
             .background(AppTheme.navigationSurface)
-        }.frame(width: fullBleed && (usesLinkedGallery || displaysVideo) ? available.width : mediaSize.width).background(AppTheme.surface, in: RoundedRectangle(cornerRadius: cardRadius))
+        }.frame(width: fullBleed ? available.width : mediaSize.width).background(AppTheme.surface, in: RoundedRectangle(cornerRadius: cardRadius))
             .clipShape(RoundedRectangle(cornerRadius: cardRadius))
             .overlay(RoundedRectangle(cornerRadius: cardRadius).stroke(.white.opacity(0.07), lineWidth: 1))
     }
@@ -786,6 +799,70 @@ struct PostCardView: View {
 
 /// Keep media cards independent of per-byte transfer progress. The button
 /// only needs state transitions, which the manager publishes separately.
+
+private struct ArchivePostPager: View {
+    @EnvironmentObject private var store: AppStore
+    let pages: [Post]
+    @Binding var selection: String?
+    let expanded: Bool
+    let open: () -> Void
+
+    private var current: String {
+        if let selection, pages.contains(where: { $0.stableID == selection }) { return selection }
+        return pages.first?.stableID ?? ""
+    }
+
+    var body: some View {
+        let index = pages.firstIndex { $0.stableID == current } ?? 0
+        TabView(selection: Binding(get: { current }, set: { selection = $0 })) {
+            ForEach(pages, id: \.stableID) { item in
+                Group {
+                    if expanded && item.stableID == current {
+                        if item.type == "video" {
+                            ArchiveAttachedVideoView(post: item, offline: false, audio: store.audio)
+                        } else {
+                            FullComicView(url: item.mediaUrl, previewURL: item.cardPreviewURL, sourcePost: item)
+                        }
+                    } else {
+                        Button(action: open) {
+                            ZStack {
+                                Color.black
+                                if !item.previewImageURLs.isEmpty {
+                                    PosterView(post: item) { _ in }
+                                }
+                                if item.type == "video" {
+                                    Image(systemName: "play.circle.fill").font(.system(size: 54))
+                                        .foregroundStyle(.white).shadow(radius: 6)
+                                }
+                            }.clipped().contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open \(item.type) \(index + 1) of \(pages.count) in full screen")
+                    }
+                }.tag(item.stableID)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .overlay(alignment: expanded ? .top : .bottom) {
+            HStack(spacing: 6) {
+                if pages.count <= 8 {
+                    ForEach(pages.indices, id: \.self) { position in
+                        Circle().fill(Color.white.opacity(position == index ? 1 : 0.38))
+                            .frame(width: 7, height: 7)
+                    }
+                } else {
+                    Text("\(index + 1) / \(pages.count)").font(.caption.bold()).monospacedDigit()
+                        .foregroundStyle(.white)
+                }
+            }
+            .padding(.horizontal, 11).padding(.vertical, 8)
+            .background(.black.opacity(0.58), in: Capsule())
+            .padding(.vertical, 12).allowsHitTesting(false)
+            .accessibilityLabel("Item \(index + 1) of \(pages.count)")
+        }
+    }
+}
+
 struct FeedDownloadControl: View {
     let manager: DownloadManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

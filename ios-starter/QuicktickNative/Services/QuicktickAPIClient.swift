@@ -776,6 +776,19 @@ actor QuicktickAPIClient {
             .filter { seen.insert($0.reference).inserted }
     }
 
+    func coomerSearchReference(_ input: String) async throws -> String {
+        let name = ArchiveCreator.explicitName(input) ?? input
+        guard DirectorySearch.normalized(name).count >= 2 else {
+            throw APIError.server("Enter at least two characters of the artist’s name.")
+        }
+        if let saved = storedArtistReference(provider: .coomer, name: name) { return saved }
+        let directory = try await creators(for: .coomer)
+        guard let reference = ArchiveCreator.exactReference(in: directory, query: name) else {
+            throw APIError.server("No unique creator found. Choose a suggestion or paste a Coomer profile link.")
+        }
+        return reference
+    }
+
     private func storedArtistReference(provider: Provider, name: String) -> String? {
         ArchiveCreator.exactReference(in: storedArtistIndex(for: provider), query: name)
     }

@@ -450,6 +450,12 @@ final class NativeProviderAPITests: XCTestCase {
         for provider in [Provider.coomer, .pawchive] {
             let items = NativeProviderAPI.archiveItems(row, provider: provider)
             XCTAssertEqual(items.map(\.type), ["image", "video", "image", "audio"])
+            let rows = HomeMediaRow.make(Array(items.reversed()))
+            XCTAssertEqual(rows.count, 2)
+            XCTAssertEqual(rows.first?.post.type, "audio")
+            XCTAssertEqual(rows.last?.pages.map(\.stableID), Array(items.prefix(3)).map(\.stableID))
+            XCTAssertEqual(rows.last?.id, items.first?.stableID)
+            XCTAssertTrue(HomeMediaRow.make(Array(items.prefix(1))).allSatisfy { $0.pages.isEmpty })
             let cover = try XCTUnwrap(items.first)
             XCTAssertEqual(cover.attachmentSummaries?.map(\.kind), ["video", "image", "audio"])
             XCTAssertEqual(cover.primaryVideoAttachment?.stableID, items.first(where: { $0.type == "video" })?.stableID)
@@ -1115,6 +1121,35 @@ final class NativeProviderAPITests: XCTestCase {
         XCTAssertFalse(NativeProviderAPI.archiveRowMatchesCreator(payload, service: "onlyfans", id: "other"))
         XCTAssertEqual(NativeProviderAPI.archiveItems(payload, provider: .coomer).first?.archiveCreatorReference,
                        "creator:onlyfans:demo")
+    }
+
+    func testCoomerCreatorSurvivesAdditionalTermsAndPagination() async throws {
+        let (api, session) = client()
+        defer { session.invalidateAndCancel() }
+        NativeProviderProtocol.log.reset()
+        let query = QueryParser.parse("creator:fanbox:42 cosplay")
+        let page = try await api.posts(provider: .coomer, query: query, page: 2)
+        let item = try XCTUnwrap(page.items.first)
+        XCTAssertEqual(NativeProviderProtocol.log.snapshot().last?.url?.path, "/api/v1/fanbox/user/42/posts")
+        XCTAssertTrue(NativeProviderAPI.matchesSelectedCreator(item, query: query))
+        XCTAssertFalse(NativeProviderAPI.matchesSelectedCreator(item, query: QueryParser.parse("creator:fanbox:43")))
+        XCTAssertFalse(NativeProviderAPI.matchesSelectedCreator(item, query: QueryParser.parse("creator:other:42")))
+        let empty = try await api.posts(provider: .coomer, query: QueryParser.parse("creator:fanbox:42 unmatchedxyz"), page: 1)
+        XCTAssertTrue(empty.items.isEmpty)
+    }
+
+    func testCoomerSubmitRequiresUniqueCreatorBeforeFetchingPosts() async throws {
+        let (api, session) = client(); defer { session.invalidateAndCancel() }
+        NativeProviderProtocol.log.reset()
+        let reference = try await api.coomerSearchReference("fixture_artist")
+        XCTAssertEqual(reference, "creator:fanbox:42")
+        do {
+            _ = try await api.coomerSearchReference("user1")
+            XCTFail("Unknown names must leave search open")
+        } catch APIError.server(_) {}
+        XCTAssertFalse(NativeProviderProtocol.log.snapshot().contains { $0.url?.path.contains("/posts") == true })
+        let entries = ["1", "2"].map { ArchiveCreator(name: "user1", service: "fanbox", id: $0, favorites: 0) }
+        XCTAssertNil(ArchiveCreator.exactReference(in: entries, query: "user1"))
     }
 
     func testCoomerReturnBeforePredictionsUsesCreatorRoute() async throws {

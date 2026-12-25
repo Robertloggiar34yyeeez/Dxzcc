@@ -506,6 +506,7 @@ final class AppStore: ObservableObject {
             let banned = exclusions + parsed.excluded + tasteChoice(for: selectedProvider).notInto
             posts = posts.filter {
                 $0.providerKey == selectedProvider && (!mediaOnly || $0.isImmersiveMedia)
+                    && NativeProviderAPI.matchesSelectedCreator($0, query: parsed)
                     && !RecommendationTagRules.rejects($0, exclusions: banned)
             }
             if feedSort == "recommended", parsed.included.isEmpty {
@@ -537,10 +538,12 @@ final class AppStore: ObservableObject {
     private(set) var selectedTopicTerm: String?
     var searchDrafts: [Int: SearchDraft] = [:]
     func commitSearch(query: String, sort: String) {
+        let clearCoomerFeed = selectedProvider == .coomer && !query.isEmpty && query != queryText
         if query != queryText { selectedTopicTerm = nil }
         committingSearch = true
         queryText = query; feedSort = sort
         committingSearch = false
+        if clearCoomerFeed { invalidateFeed() }
     }
     /// The topic chip is a curated recommendation filter, distinct from the
     /// user's free-form Search. Popular always keeps the provider's native
@@ -601,7 +604,7 @@ final class AppStore: ObservableObject {
         guard !Task.isCancelled else { return }
         var previousVisible = posts
         let mediaOnly = immersive || activeTab == 1
-        var keepWarmFeed = warmFeedRestored && !previousVisible.isEmpty && feedMediaOnly == mediaOnly
+        var keepWarmFeed = (selectedProvider != .coomer || queryText.isEmpty) && warmFeedRestored && !previousVisible.isEmpty && feedMediaOnly == mediaOnly
         warmFeedRestored = false
         feedMediaOnly = mediaOnly
         protectedImmersiveIDs = []; immersivePlaybackID = nil
@@ -703,7 +706,7 @@ final class AppStore: ObservableObject {
                 requestedPage += 1
                 nextPage = requestedPage; hasMore = (page.hasMore ?? !page.items.isEmpty) || acquisition?.focused == true
                 var incoming = page.items.filter { post in
-                    post.providerKey == provider && encountered.insert(post.stableID).inserted && (!mediaOnly || post.isImmersiveMedia)
+                    post.providerKey == provider && NativeProviderAPI.matchesSelectedCreator(post, query: parsed) && encountered.insert(post.stableID).inserted && (!mediaOnly || post.isImmersiveMedia)
                         && !RecommendationTagRules.rejects(post, exclusions: Array(banned))
                         && (provider != .redgifs || parsed.included.isEmpty || explicitRedgifsNiche != nil
                             || parsed.included.allSatisfy { NativeProviderAPI.containsKeyword($0, in: post) })
@@ -952,7 +955,7 @@ final class AppStore: ObservableObject {
             nextPage = requestedPage + 1; hasMore = (page.hasMore ?? !page.items.isEmpty) || acquisition?.focused == true
             let banned = Set((exclusions + parsed.excluded + tasteChoice(for: provider).notInto).map(RecommendationTagRules.canonical))
             var candidates = page.items.filter { post in
-                post.providerKey == provider && encountered.insert(post.stableID).inserted && (!feedMediaOnly || post.isImmersiveMedia)
+                post.providerKey == provider && NativeProviderAPI.matchesSelectedCreator(post, query: parsed) && encountered.insert(post.stableID).inserted && (!feedMediaOnly || post.isImmersiveMedia)
                     && !RecommendationTagRules.rejects(post, exclusions: Array(banned))
                     && (provider != .redgifs || parsed.included.isEmpty || explicitRedgifsNiche != nil
                         || parsed.included.allSatisfy { NativeProviderAPI.containsKeyword($0, in: post) })

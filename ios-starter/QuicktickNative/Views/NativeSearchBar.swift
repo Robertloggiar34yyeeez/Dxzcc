@@ -25,6 +25,9 @@ struct NativeSearchBar: View {
     @State private var showRedgifsNiches = false
     @State private var showArchiveArtistSetup = false
     @State private var showCoomerDirectory = false
+    @State private var creatorsOnly = true
+    @State private var creatorLookup: Task<Void, Never>?
+    @State private var creatorMessage: String?
     @State private var pickedCoomerArtist: String?
     init(immersive: Bool = false, focusRequested: Binding<Bool> = .constant(false)) {
         self.immersive = immersive; _focusRequested = focusRequested
@@ -68,7 +71,9 @@ struct NativeSearchBar: View {
                 guard !Task.isCancelled else { return }
                 focused = true
             }
-            .onDisappear(perform: persistSearchDraft)
+            .onDisappear { cancelCreatorLookup(); persistSearchDraft() }
+        .onChange(of: suggestionKey) { _, _ in cancelCreatorLookup() }
+        .onChange(of: creatorsOnly) { _, _ in cancelCreatorLookup() }
             .onChange(of: store.queryText) { _, _ in loaded = false; restoreSearchDraft() }
             .task(id: "pornhub-categories-" + store.selectedProvider.rawValue) { await loadPornhubCategories() }
             .task(id: "\(suggestionKey)|\(suggestionRetry)") { await updateSuggestions() }
@@ -82,6 +87,9 @@ struct NativeSearchBar: View {
         VStack(alignment: .leading, spacing: 16) {
             inputRow
             if store.selectedProvider == .coomer, form.archiveCreatorReference == nil {
+                Toggle("Creators only", isOn: $creatorsOnly)
+                if creatorLookup != nil { ProgressView("Finding creator…") }
+                if let creatorMessage { Text(creatorMessage).font(.subheadline) }
                 Button(CoomerDirectory.searchPage(form.text) == CoomerDirectory.url
                        ? "Collect Coomer artists" : "Find this artist on Coomer", systemImage: "person.2.badge.plus") {
                     focused = false
@@ -235,13 +243,12 @@ struct NativeSearchBar: View {
         }
         form.sourceQuery = store.queryText
         form.sourceSort = store.feedSort
-        if isArchive, parsed.included.count == 1,
-           let reference = parsed.included.first, NativeProviderAPI.archiveCreatorRoute(reference) != nil {
+        if isArchive, let reference = parsed.included.first(where: { NativeProviderAPI.archiveCreatorRoute($0) != nil }) {
             if form.archiveCreatorReference != reference {
                 form.archiveCreatorReference = reference
                 form.archiveCreatorLabel = nil
             }
-            form.text = QueryParser.formatted(ParsedQuery(included: [], excluded: parsed.excluded))
+            form.text = QueryParser.formatted(ParsedQuery(included: parsed.included.filter { $0 != reference }, excluded: parsed.excluded))
         }
         if store.selectedProvider == .pornhub { form.pornhub = form.pornhub.normalized }
         if store.selectedProvider == .redgifs {
@@ -618,7 +625,43 @@ struct NativeSearchBar: View {
         add(parts.joined(separator: " ")); form.text = ""; suggestions = []
     }
     private func addTypedTags() { add(form.text); form.text = ""; suggestions = [] }
+    private func cancelCreatorLookup() {
+        creatorLookup?.cancel()
+        creatorLookup = nil
+        creatorMessage = nil
+    }
+
     private func submit() {
+        cancelCreatorLookup()
+        let terms = QueryParser.parse(form.text)
+        if store.selectedProvider == .coomer, creatorsOnly, form.archiveCreatorReference == nil,
+           CoomerDirectory.profileReference(form.text) == nil,
+           !terms.included.isEmpty, NativeProviderAPI.archiveVideoTerms(terms) == nil,
+           !terms.included.contains(where: { NativeProviderAPI.archiveCreatorRoute($0) != nil }) {
+            let key = suggestionKey
+            let name = terms.included.joined(separator: " ")
+            focused = false
+            creatorLookup = Task { @MainActor in
+                do {
+                    let reference = try await store.api.coomerSearchReference(name)
+                    guard !Task.isCancelled, key == suggestionKey, creatorsOnly else { return }
+                    creatorLookup = nil
+                    form.archiveCreatorReference = reference
+                    form.archiveCreatorLabel = suggestions.first { $0.value == reference }?.label
+                    form.text = QueryParser.formatted(ParsedQuery(included: [], excluded: terms.excluded))
+                    finishSubmit()
+                } catch {
+                    guard !Task.isCancelled, key == suggestionKey, creatorsOnly else { return }
+                    creatorLookup = nil
+                    creatorMessage = error.localizedDescription
+                }
+            }
+            return
+        }
+        finishSubmit()
+    }
+
+    private func finishSubmit() {
         let isTagProvider = store.selectedProvider == .rule34
         if isTagProvider { addTypedTags() }
         if store.selectedProvider == .coomer, let reference = CoomerDirectory.profileReference(form.text) {
@@ -643,7 +686,8 @@ struct NativeSearchBar: View {
             }
             query = QueryParser.formatted(parsed)
         } else if isArchive, let reference = form.archiveCreatorReference {
-            query = QueryParser.formatted(ParsedQuery(included: [reference], excluded: QueryParser.parse(form.text).excluded))
+            let terms = QueryParser.parse(form.text)
+            query = QueryParser.formatted(ParsedQuery(included: [reference] + terms.included, excluded: terms.excluded))
         } else {
             query = form.text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
