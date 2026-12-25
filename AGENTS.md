@@ -1,6 +1,6 @@
 # AGENTS.md — QuickTick / STEAMNX2
 
-**Build 79 — CI and device verification pending.**
+**Build 79 — Run #959 observed queued. Device verification pending.**
 
 **Living engineering handoff.** Read this file before touching the repository. The actual remote source, checked-out commit, and GitHub Actions records override any stale status below. This file must change alongside every feature/fix and whenever new build or regression evidence is discovered.
 
@@ -31,13 +31,13 @@ The user's priorities are native playback, fast first paint, responsive scrollin
 | Active branch | `feat/quicktick-build62-mega-gallery` |
 | Pull request | [#46](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/46), open, unmerged |
 | PR base | `fix/quicktick-build57-media-search` |
-| Latest app-source commit | [38a238b](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/38a238b4c1bbe4343506dd110824e3abbaf22267) |
-| Version / build | 1.4 / 78 (verified in `project.yml` and both app project configurations) |
-| Latest native iOS workflow | [#958 / 51665993246](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51665993246), attempt 1 failed. [ios job 159706841880](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51665993246/job/159706841880) cancelled. No steps or artifacts listed. Job log unavailable. First failing gate unknown. |
+| Latest app-source commit | [b5575cb](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/b5575cbbcee1b5a33e83c98bbc438180fc004699) |
+| Version / build | 1.4 / 79 (verified in `project.yml` and both app project configurations) |
+| Latest native iOS workflow | [#959 / 51752654774](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774), iOS job 159988904692 observed queued. |
 | Runner / toolchain | Apple Silicon `macos-15`, Xcode 26.3 (workflow also allows `macos-26`) |
 | Build 77 job | [ios · 159631887019](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095/job/159631887019), attempt 1 |
 | Build 77 last observed gate / first failure | Archive, packaging, IPA upload and simulator test compilation passed (26–29). First failure at step 30 (`Native unit tests gate`) on 24 Dec 2026 at 19:18:37 UTC. iPhone tests cancelled (31), iPad skipped (33). Run cancelled. |
-| Build 77 evidence | [QuickTick-1.4-unsigned-IPA](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095/artifacts/17793541880), [native-test-results](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095/artifacts/17799354260) and [iphone-test-log](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095/artifacts/17800347253) listed, unexpired. Metadata only. Job log previously unavailable. Screenshots and device validation pending. |
+| Build 77 evidence | [QuickTick-1.4-unsigned-IPA](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095/artifacts/17793541880), [native-test-results](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095/artifacts/17799354260) and [iphone-test-log](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095/artifacts/17800347253) listed, unexpired. Unit log retrieved from native-test-results. See Build 79. Screenshots and device validation pending. |
 | Last earlier observed IPA | [#951](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51573373629) had an unsigned IPA artifact, but unit and iPhone UI test gates failed |
 
 Recent runs (numbers are workflow run numbers, not app builds):
