@@ -1634,7 +1634,7 @@ private struct HanimeTopicsBrowserView: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $searchText, prompt: "Search topics")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { Button("Back") { dismiss() }.fixedSize().frame(minHeight: 44) }
+            ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
         }
         .task {
             if provider == .pornhub {
@@ -2329,6 +2329,31 @@ enum OnlyBopsCatalog {
         var id: String { "\(folder.utf8.count):\(folder)\(name)" }
     }
 
+    static func post(_ item: Item) -> Post {
+        let thumb = item.thumb?.absoluteString ?? ""
+        var result = Post(key: "onlybops:" + item.id, id: item.id, provider: "onlybops",
+                          tags: [item.folder], mediaUrl: item.source.absoluteString,
+                          previewUrl: thumb, thumbUrl: thumb, type: item.video ? "video" : "image")
+        result.creator = item.folder
+        return result
+    }
+
+    static func ranked(_ rows: [Item], favorites: [String: Post]) -> [Item] {
+        var creators = [String: Int]()
+        var formats = [String: Int]()
+        for like in favorites.values where like.provider == "onlybops" {
+            if let creator = like.creator { creators[creator, default: 0] += 1 }
+            formats[like.type, default: 0] += 1
+        }
+        func score(_ item: Item) -> Int {
+            let count = creators[item.folder] ?? 0
+            let format = formats[item.video ? "video" : "image"] ?? 0
+            return 4 * min(count, 5) + min(format, 3)
+        }
+        return rows.filter { favorites["onlybops:" + $0.id] == nil }
+            .sorted { score($0) > score($1) }
+    }
+
     static func extending(_ current: [Item], with incoming: [Item]) -> [Item] {
         var ids = Set(current.map(\.id))
         return current + incoming.filter { ids.insert($0.id).inserted }
@@ -2413,7 +2438,7 @@ private struct OnlyBopsScreen: View {
     @EnvironmentObject private var store: AppStore
     @State private var settled: String?
     @State private var exhausted = false
-    @State private var mode = "Newest"
+    @State private var mode = "For You"
     @State private var creator: String?
     @State private var directory = false
     @State private var search = ""
@@ -2440,13 +2465,13 @@ private struct OnlyBopsScreen: View {
                     Button("Clear") { creator = nil }.fixedSize().frame(minHeight: 44)
                 }
                 Spacer()
-                Button("Done") { dismiss() }
+                Button("Back") { dismiss() }.fixedSize().frame(minHeight: 44)
             }.padding(.horizontal).frame(minHeight: 44)
             Picker("Feed", selection: $mode) {
-                ForEach(["Newest", "Trending", "Shorts"], id: \.self) { Text($0).tag($0) }
+                ForEach(["For You", "Newest", "Trending", "Shorts"], id: \.self) { Text($0).tag($0) }
             }.pickerStyle(.segmented).padding(.horizontal)
             .onChange(of: mode) { _, next in
-                if next == "Trending" { creator = nil }
+                if next == "Trending" || next == "For You" { creator = nil }
             }
             ZStack {
                 Color.black
@@ -2488,7 +2513,12 @@ private struct OnlyBopsScreen: View {
             do {
                 let rows = try await OnlyBopsCatalog.items(folder: creator, trending: mode == "Trending", limit: limit)
                 try Task.checkCancellation()
-                let matches = mode == "Shorts" ? rows.filter(\.video) : rows
+                let matches: [OnlyBopsCatalog.Item]
+                if mode == "For You" && creator == nil {
+                    matches = OnlyBopsCatalog.ranked(rows, favorites: store.favorites)
+                } else {
+                    matches = mode == "Shorts" ? rows.filter(\.video) : rows
+                }
                 if let anchor {
                     let oldCount = items.count
                     let merged = OnlyBopsCatalog.extending(items, with: matches)
@@ -2517,7 +2547,7 @@ private struct OnlyBopsScreen: View {
         NavigationStack {
             List(names.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }, id: \.self) { name in
                 Button(name) {
-                    if mode == "Trending" { mode = "Newest" }
+                    if mode == "Trending" || mode == "For You" { mode = "Newest" }
                     creator = name
                     directory = false
                     search = ""
@@ -2562,11 +2592,12 @@ private struct OnlyBopsScreen: View {
                         }.frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
                         HStack {
                             Button(item.folder) {
-                                if mode == "Trending" { mode = "Newest" }
+                                if mode == "Trending" || mode == "For You" { mode = "Newest" }
                                 creator = item.folder
                             }.lineLimit(1).frame(minHeight: 44)
-                            if item.preview { Text("Preview").font(.caption) }
-                            Spacer()
+                            Spacer(minLength: 0)
+                            OnlyBopsActions(post: OnlyBopsCatalog.post(item), preview: item.preview,
+                                            downloads: store.downloads)
                             if item.id == items.last?.id && creator == nil && !exhausted && (limit < 200 || failed || loading) {
                                 if loading { ProgressView() }
                                 else {
@@ -2586,6 +2617,45 @@ private struct OnlyBopsScreen: View {
         .scrollTargetBehavior(.paging)
         .scrollPosition(id: $active)
         .scrollIndicators(.hidden)
+    }
+}
+
+private struct OnlyBopsActions: View {
+    let post: Post
+    let preview: Bool
+    @ObservedObject var downloads: DownloadManager
+    @EnvironmentObject private var store: AppStore
+
+    var body: some View {
+        let liked = store.favorites[post.stableID] != nil
+        let record = downloads.records.first { $0.key == post.stableID }
+        HStack(spacing: 0) {
+            Button { store.toggleFavorite(post) } label: {
+                Image(systemName: liked ? "heart.fill" : "heart")
+                    .foregroundStyle(liked ? Color.pink : Color.white)
+                    .frame(width: 44, height: 44)
+            }.accessibilityLabel(liked ? "Unlike" : "Like")
+            if preview {
+                Text("Preview").font(.caption).fixedSize()
+            } else {
+                Button {
+                    if let record, record.state == .paused { downloads.resume(record) }
+                    else { store.download(post) }
+                } label: {
+                    Group {
+                        switch record?.state {
+                        case .complete: Image(systemName: "checkmark.circle.fill")
+                        case .queued, .downloading: ProgressView().controlSize(.small)
+                        case .paused: Image(systemName: "play.circle")
+                        case .failed: Image(systemName: "arrow.clockwise")
+                        default: Image(systemName: "arrow.down.circle")
+                        }
+                    }.frame(width: 44, height: 44)
+                }
+                .disabled(record?.state == .complete || record?.state == .queued || record?.state == .downloading)
+                .accessibilityLabel(record?.state == .complete ? "Downloaded" : "Download")
+            }
+        }.fixedSize()
     }
 }
 

@@ -1,6 +1,6 @@
 # AGENTS.md — QuickTick / STEAMNX2
 
-**Build 84 — OnlyBops in Home. CI and device checks pending.**
+**Build 85 — App-managed OnlyBops likes, ranking and downloads.**
 
 **Living engineering handoff.** Read this file before touching the repository. The actual remote source, checked-out commit, and GitHub Actions records override any stale status below. This file must change alongside every feature/fix and whenever new build or regression evidence is discovered.
 
@@ -28,7 +28,8 @@ The user's priorities are native playback, fast first paint, responsive scrollin
 | Item | Current value |
 |---|---|
 | Repo | [Robertloggiar34yyeeez/Dxzcc](https://github.com/Robertloggiar34yyeeez/Dxzcc) |
-| Active branch | fix/quicktick-build84-native-home stacked on #49 at 33a7ee4f58c11224d2850b75cf6a49438bfe20e0 |
+| Active branch | feat/quicktick-build85-local-onlybops stacked on #50 at 85c7ec793ee280ae28924b1470269cb6aa4b734d |
+| Build 84 CI | [#964](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51788140690), attempt unknown, resolving packages at step 24, no artifacts yet. |
 | Build 83 CI | #963 / 51782066232, attempt unknown, IPA uploaded, step 29 compiling simulator tests. |
 | Build 82 CI | #962 / 51780997723, step 24 resolving packages, attempt unknown, no artifacts at inspection. |
 | Build 82 branch | `feat/quicktick-build82-onlybops` stacked on #47 at dba4ff9156f4e19ae9c519550129c15f589bca28 |
@@ -212,3 +213,6 @@ Erome search scans up to 24 album links in batches of three, recognizes lazy vid
 
 ### Build 84
 HomeFeedView switches to a native OnlyBops catalog in place. Home's underlying provider remains selected for return. No shared likes, downloads or recommendation integration yet. Test pagination merging in NativeProviderAPITests and verify rapid swipes, creator changes, long names, dock clearance and playback on iPhone/iPad. No local Xcode or live playback verification.
+
+### Build 85
+HomeFeedView maps catalog entries to QuickTick Posts, uses local favorites and DownloadManager, and ranks unseen candidates by OnlyBops creator and format likes on catalog load. NativeProviderAPI accepts same-site HTTPS media routes without file extensions. Added synthetic ranking and identity tests. Check persistence, Downloads playback, preview handling and compact layouts on device. No OnlyBops engagement API. Provider enum filters remain separate.
