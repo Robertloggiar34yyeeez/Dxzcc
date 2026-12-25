@@ -305,6 +305,15 @@ struct HomeFeedView: View {
     }
 
     var body: some View {
+        if showOnlyBops {
+            OnlyBopsScreen { showOnlyBops = false }
+                .toolbar(.hidden, for: .navigationBar)
+        } else {
+            regularFeed
+        }
+    }
+
+    private var regularFeed: some View {
         GeometryReader { viewport in
             ScrollViewReader { proxy in
                 feedScroll(viewport: viewport, proxy: proxy)
@@ -787,7 +796,11 @@ struct HomeFeedView: View {
                                 Task { await store.refresh() }
                             } label: { Label(p.displayName, systemImage: ProviderLogoView.symbol(for: p)) }
                         }
-                        Button { showOnlyBops = true } label: {
+                        Button {
+                            store.inlinePlaybackID = nil
+                            store.players.pauseAll()
+                            showOnlyBops = true
+                        } label: {
                             Label("OnlyBops", systemImage: "play.rectangle.stack")
                         }
                     } label: {
@@ -804,7 +817,6 @@ struct HomeFeedView: View {
 
         // Refresh is deliberately owned by the top-origin drag above. Native
         // .refreshable also treats a swipe arriving at the top as a refresh.
-        .fullScreenCover(isPresented: $showOnlyBops) { OnlyBopsScreen() }
         .navigationDestination(isPresented: $immersive) { ImmersiveFeedView(posts: store.posts, offline: false, activePostID: $immersivePostID, onClose: { immersive = false }, showSettings: $showSettings) }
         .onChange(of: immersive) { _, showing in if showing { store.inlinePlaybackID = nil } }
         .sheet(isPresented: $showSearch) { NativeSearchBar() }
@@ -1622,7 +1634,7 @@ private struct HanimeTopicsBrowserView: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $searchText, prompt: "Search topics")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
+            ToolbarItem(placement: .topBarTrailing) { Button("Back") { dismiss() }.fixedSize().frame(minHeight: 44) }
         }
         .task {
             if provider == .pornhub {
@@ -2317,6 +2329,11 @@ enum OnlyBopsCatalog {
         var id: String { "\(folder.utf8.count):\(folder)\(name)" }
     }
 
+    static func extending(_ current: [Item], with incoming: [Item]) -> [Item] {
+        var ids = Set(current.map(\.id))
+        return current + incoming.filter { ids.insert($0.id).inserted }
+    }
+
     static func endpoint(_ path: String, folder: String? = nil, limit: Int = 40) -> URL {
         var parts = URLComponents(url: root, resolvingAgainstBaseURL: false)!
         parts.path = "/api/" + path
@@ -2392,7 +2409,10 @@ enum OnlyBopsCatalog {
 }
 
 private struct OnlyBopsScreen: View {
-    @Environment(\.dismiss) private var dismiss
+    let dismiss: () -> Void
+    @EnvironmentObject private var store: AppStore
+    @State private var settled: String?
+    @State private var exhausted = false
     @State private var mode = "Newest"
     @State private var creator: String?
     @State private var directory = false
@@ -2417,7 +2437,7 @@ private struct OnlyBopsScreen: View {
                         .lineLimit(1)
                 }
                 if creator != nil {
-                    Button("Clear") { creator = nil }
+                    Button("Clear") { creator = nil }.fixedSize().frame(minHeight: 44)
                 }
                 Spacer()
                 Button("Done") { dismiss() }
@@ -2431,8 +2451,8 @@ private struct OnlyBopsScreen: View {
             ZStack {
                 Color.black
                 if !items.isEmpty { pager }
-                if loading { ProgressView() }
-                else if items.isEmpty || failed {
+                if loading && items.isEmpty { ProgressView() }
+                else if items.isEmpty && !loading {
                     VStack {
                         Text(failed ? "Couldn’t load OnlyBops" : "No matching media")
                         Button("Retry") { retry += 1 }
@@ -2446,18 +2466,39 @@ private struct OnlyBopsScreen: View {
         .preferredColorScheme(.dark)
         .background(.black)
         .sheet(isPresented: $directory) { creatorPicker }
+        .onChange(of: creator) { _, _ in resetPage() }
+        .onChange(of: mode) { _, _ in resetPage() }
+        .task(id: store.activeTab == 0 && store.isForeground && !directory && !store.isStudioPresented ? active : nil) {
+            settled = nil
+            guard store.activeTab == 0, store.isForeground, !directory, !store.isStudioPresented else { return }
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            settled = active
+        }
         .task(id: key) {
             loading = true
             failed = false
-            items = []
-            active = nil
+            let anchor = resumeAfter
+            if anchor == nil {
+                items = []
+                active = nil
+                settled = nil
+                exhausted = false
+            }
             do {
                 let rows = try await OnlyBopsCatalog.items(folder: creator, trending: mode == "Trending", limit: limit)
                 try Task.checkCancellation()
-                items = mode == "Shorts" ? rows.filter(\.video) : rows
-                if let prior = resumeAfter, let index = items.firstIndex(where: { $0.id == prior }) {
-                    active = items[min(index + 1, items.count - 1)].id
-                } else { active = items.first?.id }
+                let matches = mode == "Shorts" ? rows.filter(\.video) : rows
+                if let anchor {
+                    let oldCount = items.count
+                    let merged = OnlyBopsCatalog.extending(items, with: matches)
+                    exhausted = rows.count < limit
+                    items = merged
+                    if active == anchor && merged.count > oldCount { active = merged[oldCount].id }
+                } else {
+                    items = matches
+                    active = matches.first?.id
+                }
                 resumeAfter = nil
             } catch {
                 guard !Task.isCancelled else { return }
@@ -2465,6 +2506,11 @@ private struct OnlyBopsScreen: View {
             }
             loading = false
         }
+    }
+
+    private func resetPage() {
+        resumeAfter = nil
+        limit = 40
     }
 
     private var creatorPicker: some View {
@@ -2504,7 +2550,7 @@ private struct OnlyBopsScreen: View {
                     VStack(spacing: 0) {
                         ZStack {
                             Color.black
-                            if active == item.id && !directory {
+                            if settled == item.id && active == item.id && !directory {
                                 if item.video {
                                     OnlyBopsPlayer(item: item).id(item.id)
                                 } else {
@@ -2513,18 +2559,24 @@ private struct OnlyBopsScreen: View {
                             } else if let thumb = item.thumb {
                                 AsyncImage(url: thumb) { $0.resizable().scaledToFit() } placeholder: { Color.black }
                             }
-                        }.clipped()
+                        }.frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
                         HStack {
                             Button(item.folder) {
                                 if mode == "Trending" { mode = "Newest" }
                                 creator = item.folder
-                            }.lineLimit(1)
+                            }.lineLimit(1).frame(minHeight: 44)
                             if item.preview { Text("Preview").font(.caption) }
                             Spacer()
-                            if item.id == items.last?.id && creator == nil && limit < 200 {
-                                Button("More") { resumeAfter = item.id; limit += 40 }
+                            if item.id == items.last?.id && creator == nil && !exhausted && (limit < 200 || failed || loading) {
+                                if loading { ProgressView() }
+                                else {
+                                    Button(failed ? "Retry" : "More") {
+                                        resumeAfter = item.id
+                                        if failed { retry += 1 } else { limit += 40 }
+                                    }.fixedSize().frame(minHeight: 44)
+                                }
                             }
-                        }.padding(.horizontal).frame(height: 44)
+                        }.padding(.horizontal).frame(minHeight: 44).layoutPriority(1)
                     }
                     .containerRelativeFrame([.horizontal, .vertical])
                     .id(item.id)
@@ -2571,18 +2623,14 @@ private struct OnlyBopsPlayer: View {
             }
             if alternate && item.backup?.path == "/preview-media" { Text("Preview").frame(maxHeight: .infinity, alignment: .top) }
             if failed { Text("Video unavailable").padding().background(.regularMaterial) }
-            else if !alternate && item.backup != nil {
-                VStack {
-                    HStack {
-                        Spacer()
-                        Button("Alternate source") { alternate = true }
-                            .font(.caption).buttonStyle(.bordered)
-                    }
-                    Spacer()
-                }.padding()
+        }
+        .contextMenu {
+            if !alternate && item.backup != nil {
+                Button("Alternate source") { alternate = true }
             }
         }
         .task(id: alternate) {
+            guard !Task.isCancelled else { return }
             player?.pause()
             let next = AVPlayer(url: alternate ? (item.backup ?? item.source) : item.source)
             player = next

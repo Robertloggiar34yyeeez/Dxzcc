@@ -2827,6 +2827,14 @@ final class NativeProviderAPITests: XCTestCase {
 
 
 final class OnlyBopsTests: XCTestCase {
+    func testExpandingCatalogKeepsPlaybackOrderAndSkipsDuplicates() throws {
+        let data = Data(#"[{"folder":"a","name":"1.mp4","src":"/1"},{"folder":"b","name":"1.mp4","src":"/2"}]"#.utf8)
+        let rows = try OnlyBopsCatalog.parse(data)
+        let last = try XCTUnwrap(rows.last)
+        let merged = OnlyBopsCatalog.extending([last], with: rows + rows)
+        XCTAssertEqual(merged.map(\.folder), ["b", "a"])
+    }
+
     func testCatalog() throws {
         let data = Data(#"{"files":[{"folder":"A","name":"v.mp4","src":"/v","thumb":"/t","fallbackSrc":"/alt"},{"folder":"A","name":"v.mp4","src":"/duplicate"},{"folder":"B","name":"v.mp4","src":"file:///x"},{"folder":"B","name":"i.jpg","src":"/i"}]}"#.utf8)
         let rows = try OnlyBopsCatalog.parse(data)
