@@ -435,6 +435,27 @@ private final class RateLimitProtocol: URLProtocol, @unchecked Sendable {
 }
 
 final class NativeProviderAPITests: XCTestCase {
+    func testArchiveMenusIncludeAlternateFilesAndPreserveSourceFallback() throws {
+        var row: [String: Any] = ["id": "9", "user": "12", "service": "patreon",
+                                  "links": ["https://example.org/page", "https://example.org/page"]]
+        let source = try XCTUnwrap(NativeProviderAPI.archiveItems(row, provider: .pawchive).first)
+        XCTAssertEqual(source.type, "source")
+        XCTAssertTrue(source.mediaUrl.isEmpty)
+        XCTAssertNotNil(NativeProviderAPI.archivePostRoute(source))
+        XCTAssertTrue(NativeProviderAPI.archiveItems(row, provider: .pawchive, immersive: true).isEmpty)
+        XCTAssertEqual(NativeProviderAPI.archiveWebLinks(row).map(\.absoluteString), ["https://example.org/page"])
+        row["file"] = ["path": "/ab/cover.jpg"]
+        row["attachments"] = [["url": "/ab/video.mp4"], ["path": "/ab/other.png"]]
+        row["files"] = ["/ab/song.mp3", "/ab/video.mp4"]
+        for provider in [Provider.coomer, .pawchive] {
+            let items = NativeProviderAPI.archiveItems(row, provider: provider)
+            XCTAssertEqual(items.map(\.type), ["image", "video", "image", "audio"])
+            let cover = try XCTUnwrap(items.first)
+            XCTAssertEqual(cover.attachmentSummaries?.map(\.kind), ["video", "image", "audio"])
+            XCTAssertEqual(cover.primaryVideoAttachment?.stableID, items.first(where: { $0.type == "video" })?.stableID)
+        }
+    }
+
     func testMegaFolderMarkerDoesNotPersistTheShareKeyOrOfferFakeVideo() throws {
         let link = "https://mega.nz/folder/AbCd1234#abcdefghijklmnopqrstuv"
         let legacy = "https://mega.co.nz/#F!AbCd1234!abcdefghijklmnopqrstuv"

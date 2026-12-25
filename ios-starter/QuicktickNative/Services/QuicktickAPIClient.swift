@@ -991,6 +991,10 @@ actor QuicktickAPIClient {
         return url
     }
 
+    func archiveExtras(for post: Post) async throws -> ([Post], [URL]) {
+        try await NativeProviderAPI.archiveExtras(session: session, post: post)
+    }
+
     func archiveMegaShareLinks(for post: Post) async throws -> [MegaShareLink] {
         try await NativeProviderAPI.archiveMegaShareLinks(session: session, post: post)
     }

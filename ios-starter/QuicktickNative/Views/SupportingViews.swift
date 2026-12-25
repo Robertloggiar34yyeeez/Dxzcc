@@ -1715,6 +1715,7 @@ enum TasteWrappedSummary {
     static func make(from favorites: [Post]) -> [TasteWrappedCategory] {
         let posts = Array(favorites.prefix(1_000))
         let sections: [(id: String, title: String, symbol: String)] = [
+            ("tags", "These were your favorite tags", "tag.fill"),
             ("source", "Your favorite providers", "square.stack.3d.up"),
             ("creator", "Favorite creators", "person.crop.circle"),
             ("character", "Favorite characters", "person.crop.square"),
@@ -1733,6 +1734,7 @@ enum TasteWrappedSummary {
             let attributes = features?.attributes.keys.map { $0 } ?? []
             let creditedCreator = post.creator?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let recognized: [String: [String]] = [
+                "tags": Array(post.tags.prefix(128)),
                 "source": [post.providerKey?.rawValue ?? post.provider],
                 "creator": creditedCreator.isEmpty || creditedCreator.count > 80 ? [] : [creditedCreator],
                 "character": (features?.subjects ?? []).filter { !$0.hasPrefix("performer:") },
@@ -1802,23 +1804,32 @@ struct TasteWrappedView: View {
     @State private var gallery = false
     @AppStorage(BirthdayProfile.nameKey) private var name = ""
 
-    private var reel: [Post] {
-        let count = min(5, likes.count)
-        return (0..<count).map { likes[$0 * (likes.count - 1) / max(1, count - 1)] }
+    @State private var viewed: [Post] = []
+    @State private var reel: [Post] = []
+    private func highlights() -> [Post] {
+        let visible = likes.filter { !$0.previewImageURLs.isEmpty }
+        let stills = visible.filter { $0.type.lowercased() == "image" }
+        let other = visible.filter { $0.type.lowercased() != "image" }
+        var picks: [Post] = []
+        for index in 0..<5 {
+            if index < stills.count { picks.append(stills[index]) }
+            if index < other.count { picks.append(other[index]) }
+        }
+        return Array(picks.prefix(5)) + viewed
     }
 
     private var last: Int { reel.count + sections.count }
     private var period: String { showingWeeklyLikes ? "This week" : "All time" }
     private var signature: TasteWrappedMoment? {
-        ["creator", "artist", "character", "franchise", "theme"].compactMap { id in
+        ["tags", "creator", "artist", "character", "franchise", "theme"].compactMap { id in
             sections.first { $0.id == id }?.moments.first
         }.filter { $0.appearances >= 2 }.max { $0.appearances < $1.appearances }
     }
 
-    private func artwork(_ post: Post) -> some View {
+    private func artwork(_ post: Post, fill: Bool = false) -> some View {
         GeometryReader { geo in
             CachedMediaImage(url: post.cardPreviewURL, alternatives: post.previewImageURLs,
-                             pixels: 1200, fill: true, placeholderTitle: post.provider)
+                             pixels: 1200, fill: fill, placeholderTitle: post.provider)
                 .frame(width: geo.size.width, height: geo.size.height)
                 .clipped()
         }
@@ -1837,13 +1848,13 @@ struct TasteWrappedView: View {
         ZStack {
             Color(white: 0.031)
             if revealed, let post = hero {
-                artwork(post).scaleEffect(1.2).blur(radius: 48, opaque: true).saturation(1.7)
+                artwork(post, fill: true).scaleEffect(1.2).blur(radius: 48, opaque: true).saturation(1.7)
                 artwork(post)
                     .mask(LinearGradient(stops: [
                         .init(color: .white, location: 0.56),
                         .init(color: .clear, location: 0.98)
                     ], startPoint: .top, endPoint: .bottom))
-                    .modifier(WrappedDrift(still: reduceMotion))
+                    .padding(.horizontal, 8)
             } else {
                 RadialGradient(colors: [Color(red: 0.66, green: 0.33, blue: 0.97), .clear],
                                center: .topTrailing, startRadius: 5, endRadius: 540)
@@ -1907,8 +1918,8 @@ struct TasteWrappedView: View {
                                 .tracking(-6).contentTransition(.numericText(value: Double(displayedCount)))
                                 .lineLimit(1).minimumScaleFactor(0.45)
                             Text(likedCount == 1 ? "post you liked" : "posts you liked").font(.title2)
-                            Text(likes.isEmpty ? "Like a post to start your story." :
-                                 "Your recap shows images from your liked posts. Open it when you’re ready.")
+                            Text(likes.isEmpty && viewed.isEmpty ? "Like a post to start your story." :
+                                 "See your likes and posts you viewed this session.")
                                 .foregroundStyle(.white.opacity(0.8))
                         }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 32)
                     }
@@ -1918,8 +1929,8 @@ struct TasteWrappedView: View {
                         Button("All likes") { gallery = true }.font(.subheadline.bold()).padding(.horizontal, 18).frame(minHeight: 48).background(.ultraThinMaterial, in: Capsule())
                         Spacer()
                     }
-                    Button(revealed ? (page == last ? "Finish" : "Next") : (likes.isEmpty ? "Close" : "Reveal my recap")) {
-                        if likes.isEmpty || (revealed && page == last) { onClose() }
+                    Button(revealed ? (page == last ? "Finish" : "Next") : (likes.isEmpty && viewed.isEmpty ? "Close" : "Reveal my recap")) {
+                        if (likes.isEmpty && viewed.isEmpty) || (revealed && page == last) { onClose() }
                         else if !revealed { revealed = true }
                         else { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.3)) { page += 1 } }
                     }.font(.headline).padding(.horizontal, 24).frame(minHeight: 48)
@@ -1935,7 +1946,7 @@ struct TasteWrappedView: View {
                         ForEach(likes, id: \.stableID) { post in
                             VStack(alignment: .leading) {
                                 CachedMediaImage(url: post.cardPreviewURL, alternatives: post.previewImageURLs,
-                                                 pixels: 420, fill: true, placeholderTitle: post.provider)
+                                                 pixels: 420, fill: false, placeholderTitle: post.provider)
                                     .frame(height: 190).clipShape(RoundedRectangle(cornerRadius: 14))
                                 Text(post.caption ?? post.creator ?? post.provider).font(.caption.bold()).lineLimit(2)
                                 Text(post.provider).font(.caption2).foregroundStyle(.secondary)
@@ -1951,7 +1962,10 @@ struct TasteWrappedView: View {
             showingWeeklyLikes = !recent.isEmpty
             likes = showingWeeklyLikes ? recent : store.newestFavorites
             likedCount = likes.count
+            let likedIDs = Set(store.newestFavorites.map(\.stableID))
+            viewed = Array(store.wrappedViews.filter { !likedIDs.contains($0.stableID) }.prefix(4))
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.85)) { displayedCount = likedCount }
+            reel = highlights()
             sections = TasteWrappedSummary.make(from: likes)
         }
         .accessibilityIdentifier("taste-wrapped")
@@ -1960,10 +1974,14 @@ struct TasteWrappedView: View {
     private func story(_ post: Post, index: Int) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Label("\(period) · \(index + 1) of \(reel.count) highlights", systemImage: "heart.fill")
+                let seen = viewed.contains { $0.stableID == post.stableID }
+                Label(seen ? "Viewed this session" : "Liked · \(period)", systemImage: seen ? "eye" : "heart.fill")
                     .font(.subheadline.bold())
                 Text(post.creator ?? post.provider).font(.system(size: 50, weight: .black)).tracking(-2).minimumScaleFactor(0.6)
                 if let caption = post.caption { Text(caption).font(.headline).lineLimit(4) }
+                if !post.tags.isEmpty {
+                    Text(post.tags.prefix(3).map { "#" + $0 }.joined(separator: "  ")).font(.subheadline).lineLimit(2)
+                }
                 Text(post.providerKey?.displayName ?? post.provider).font(.caption.bold()).tracking(1)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 20)
                 .shadow(color: .black, radius: 5)
@@ -2008,7 +2026,7 @@ struct TasteWrappedView: View {
                     }
                 } else {
                     Text("Still taking shape").font(.system(size: 50, weight: .black)).tracking(-2).minimumScaleFactor(0.6)
-                    Text("No creator, artist, character, world or style showed up twice in the available details.")
+                    Text("No tag, creator, artist, character, world or style showed up twice in the available details.")
                 }
                 Text("Based on credits and tags from up to 1,000 likes · \(period)").font(.caption)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(18)

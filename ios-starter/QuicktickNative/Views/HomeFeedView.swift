@@ -52,7 +52,26 @@ enum HomePaginationPolicy {
 }
 
 private struct HomeAttachmentDisclosure: View {
-    let attachments: [PostAttachmentSummary]
+    let initial: [PostAttachmentSummary]
+    @State private var details: [Post] = []
+    @State private var links: [URL] = []
+    @State private var selectedImage: Post?
+    @State private var loading = false
+    @State private var failed = false
+    private var attachments: [PostAttachmentSummary] {
+        var rows = initial
+        var ids = Set(rows.map(\.id))
+        for item in details where item.stableID != post.stableID && !item.mediaUrl.isEmpty {
+            if ids.insert(item.stableID).inserted {
+                let name = URL(string: item.mediaUrl)?.lastPathComponent ?? item.type
+                rows.append(PostAttachmentSummary(id: item.stableID, name: name, kind: item.type, mediaURL: item.mediaUrl))
+            }
+        }
+        for row in details.flatMap({ $0.attachmentSummaries ?? [] }) where row.id != post.stableID {
+            if ids.insert(row.id).inserted { rows.append(row) }
+        }
+        return rows
+    }
     let post: Post
     let original: URL
     let reveal: (String) -> Bool
@@ -66,7 +85,7 @@ private struct HomeAttachmentDisclosure: View {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(attachments) { attachment in
                     if attachment.kind.lowercased() == "audio" {
-                        if let audio = post.audioAttachment(attachment) {
+                        if let audio = post.audioAttachment(attachment) ?? details.first(where: { $0.stableID == attachment.id && $0.isAudio }) {
                             // Older cached summaries have no URL. A loaded sibling
                             // preserves the exact file; otherwise resolve by its key.
                             let sibling = audio.mediaUrl.isEmpty
@@ -79,7 +98,7 @@ private struct HomeAttachmentDisclosure: View {
                                 .font(.caption).foregroundStyle(AppTheme.secondaryLabel)
                         }
                     } else if attachment.kind.lowercased() == "video" {
-                        if let video = post.videoAttachment(attachment) {
+                        if let video = post.videoAttachment(attachment) ?? details.first(where: { $0.stableID == attachment.id && $0.type == "video" }) {
                             Button {
                                 selectedVideo = video.mediaUrl.isEmpty
                                     ? (store.postForID(video.stableID) ?? video) : video
@@ -103,7 +122,11 @@ private struct HomeAttachmentDisclosure: View {
                         }
                     } else {
                         Button {
-                            if !reveal(attachment.id) { openURL(original) }
+                            if let image = (details + store.posts).first(where: {
+                                $0.stableID == attachment.id && ["image", "gif"].contains($0.type)
+                            }) {
+                                selectedImage = image
+                            } else if !reveal(attachment.id) { openURL(original) }
                         } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: "doc")
@@ -120,18 +143,41 @@ private struct HomeAttachmentDisclosure: View {
                         .buttonStyle(.plain)
                     }
                 }
+                if loading { ProgressView() }
+                if failed { Text("Couldn’t refresh files. Open the original post for the full list.").font(.caption) }
+                ForEach(links, id: \.self) { url in
+                    Link(destination: url) {
+                        Label(url.host ?? "External link", systemImage: "arrow.up.right.square")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                }
                 Link("Open original post", destination: original)
                     .font(.caption)
             }
             .padding(.top, 8)
         } label: {
-            Label("Attachments (\(attachments.count))", systemImage: "paperclip")
+            Label(attachments.isEmpty ? "Open post & links" : "Attachments (\(attachments.count))", systemImage: "paperclip")
                 .font(.subheadline.weight(.semibold))
         }
         .padding(12)
         .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12))
         .padding(.horizontal, 12)
         .accessibilityIdentifier("post-attachment-disclosure")
+        .task(id: expanded) {
+            guard expanded, post.providerKey == .pawchive || post.providerKey == .coomer else { return }
+            loading = true
+            failed = false
+            defer { loading = false }
+            do {
+                let response = try await QuicktickAPIClient().archiveExtras(for: post)
+                try Task.checkCancellation()
+                details = response.0
+                links = response.1
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+        .fullScreenCover(item: $selectedImage) { item in
+            FullComicView(url: item.mediaUrl, previewURL: item.cardPreviewURL, sourcePost: item)
+        }
         .fullScreenCover(item: $selectedVideo) { video in
             ArchiveAttachedVideoView(post: video, offline: false, audio: store.audio)
                 .environmentObject(store)
@@ -442,6 +488,10 @@ struct HomeFeedView: View {
                 }
                 ForEach(store.posts, id: \.stableID) { post in
                     VStack(alignment: .leading, spacing: 8) {
+                        if post.type == "source" {
+                            Label(post.caption?.isEmpty == false ? (post.caption ?? "") : "Original post", systemImage: "doc.text")
+                                .font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding()
+                        } else {
                         PostCardView(post: post, available: CGSize(width: max(1, min(AppTheme.feedWidth, viewport.size.width) - cardInset * 2), height: viewport.size.height),
                                      onOpenFullImage: {
                             // Keep the cover alive even when a sort/refresh swaps
@@ -451,10 +501,11 @@ struct HomeFeedView: View {
                                 url: post.mediaUrl.isEmpty ? post.cardPreviewURL : post.mediaUrl,
                                 previewURL: post.cardPreviewURL, sourcePost: post)
                         })
-                        if let attachments = post.attachmentSummaries, !attachments.isEmpty,
+                        }
+                        if post.providerKey == .pawchive || post.providerKey == .coomer || post.attachmentSummaries?.isEmpty == false,
                            NativeProviderAPI.archivePostRoute(post) != nil,
                            let original = URL(string: post.pageUrl) {
-                            HomeAttachmentDisclosure(attachments: attachments, post: post, original: original) { id in
+                            HomeAttachmentDisclosure(initial: post.attachmentSummaries ?? [], post: post, original: original) { id in
                                 guard store.posts.contains(where: { $0.stableID == id }) else { return false }
                                 proxy.scrollTo(id, anchor: .center)
                                 return true

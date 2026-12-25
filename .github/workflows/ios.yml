@@ -203,7 +203,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p logs
-          DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for k,v in d["devices"].items() if "iOS" in k for x in v if "iPhone" in x["name"]))')
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for k in sorted((key for key in d["devices"] if ".iOS-26-" in key), key=lambda key: tuple(map(int,key.split(".iOS-")[1].split("-"))), reverse=True) for v in [d["devices"][k]] for x in v if "iPhone" in x["name"]))')
           echo "QUICKTICK_IPHONE=$DEVICE" >> "$GITHUB_ENV"
           echo "QUICKTICK_SIM_BUILD=$RUNNER_TEMP/quicktick-simulator-build" >> "$GITHUB_ENV"
           xcodebuild -project ios-starter/QuicktickNative.xcodeproj -scheme QuicktickNative \
@@ -293,7 +293,7 @@ jobs:
         run: |
           set -euo pipefail
           xcrun simctl shutdown all || true
-          IPAD=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for k,v in d["devices"].items() if "iOS" in k for x in v if "iPad" in x["name"]))')
+          IPAD=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for k in sorted((key for key in d["devices"] if ".iOS-26-" in key), key=lambda key: tuple(map(int,key.split(".iOS-")[1].split("-"))), reverse=True) for v in [d["devices"][k]] for x in v if "iPad" in x["name"]))')
           xcrun simctl boot "$IPAD" || true
           xcrun simctl bootstatus "$IPAD" -b
           run_ipad_tests() {

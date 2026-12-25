@@ -1319,6 +1319,7 @@ final class AppStore: ObservableObject {
     }
 
     func less(_ post: Post) {
+        wrappedViews.removeAll { $0.stableID == post.stableID }
         // Immediate removal and feedback: no pixel inference on the feed path.
         feedExclusions.viewed(post)
         posts.removeAll { $0.stableID == post.stableID }
@@ -1329,7 +1330,18 @@ final class AppStore: ObservableObject {
         downloads.download(post)
     }
 
+    // Session-only. Never persist passive browsing in the likes database.
+    private(set) var wrappedViews: [Post] = []
+
+    func rememberWrappedView(_ post: Post) {
+        guard !post.previewImageURLs.isEmpty, wrappedViews.first?.stableID != post.stableID else { return }
+        wrappedViews.removeAll { $0.stableID == post.stableID }
+        wrappedViews.insert(post, at: 0)
+        if wrappedViews.count > 80 { wrappedViews.removeLast() }
+    }
+
     func recordImpression(_ post: Post) {
+        rememberWrappedView(post)
         if activeTab == 1 { protectedImmersiveIDs.insert(post.stableID) }
         guard !feedExclusions.hasViewed(post.stableID) else { return }
         feedExclusions.viewed(post)
@@ -1451,6 +1463,7 @@ final class AppStore: ObservableObject {
     }
 
     func resetRecommendations() async {
+        wrappedViews.removeAll()
         cancelManualVisualRefresh()
         stopActiveLearning()
         idleTask?.cancel(); feedExclusions.restore([]); visualScores = [:]; candidateCursors = [:]

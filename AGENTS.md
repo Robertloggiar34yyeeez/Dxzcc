@@ -1,6 +1,6 @@
 # AGENTS.md — QuickTick / STEAMNX2
 
-**Build 78 — workflow #958 failed. The iOS job was cancelled with no recorded steps. Device checks remain open.**
+**Build 79 — CI and device verification pending.**
 
 **Living engineering handoff.** Read this file before touching the repository. The actual remote source, checked-out commit, and GitHub Actions records override any stale status below. This file must change alongside every feature/fix and whenever new build or regression evidence is discovered.
 
@@ -53,7 +53,7 @@ Recent runs (numbers are workflow run numbers, not app builds):
 | 72 / [#952](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51594231169) | Run failure, iOS job cancelled; no steps returned. |
 | [#951](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51573373629) | Native unit and iPhone UI gates failed. Log download was unavailable on this check; test artifacts still existed at check time. |
 
-**Next action:** Inspect #958 run annotations for the reason the job was cancelled. Verify archive, IPA, unit and both device gates on the next authorized Build 78 run. Identify the failing test and assertion from #957 logs or xcresult when available and compare with #956 results, then reproduce and address the first actionable failure without weakening tests. The unsigned IPA upload is a successful build/package gate, not a successful overall workflow or tested release. Verify the IPA and actual device behavior separately. No verified current release/install or measured performance improvement is claimed here.
+Check simulator runtime and launch on Build 79, then verify all unit and UI gates. #957 native-test-results (17799354260) confirms dyld aborted before XCTest on iOS 18.5 because /usr/lib/swift/libswiftWebKit.dylib was missing. #958 had no recorded steps.
 
 Historical README badges and GITHUB-BUILD-STATUS.md are older snapshots. Do not infer current build or branch from them. A docs-only commit may be newer than the app-source commit above; verify its diff and identify the source actually tested by CI.
 <!-- END LIVE STATUS -->
@@ -177,3 +177,7 @@ When a build fails, inspect the run's head SHA, run attempt, job status, runner 
   - Artifact and device verification: ...
   - Next: ...
 ```
+
+### Build 79
+
+SupportingViews, AppStore and ImmersiveFeedView fit foreground previews, mix stills with video posters and show session views separately from liked tag rankings. Up to 80 previewable views remain in memory until reset or exit. HomeFeedView, QuicktickAPIClient and NativeProviderAPI load archive details on expansion, include sibling images and alternate file arrays, and preserve Pawchive source-only posts. Added synthetic NativeProviderAPITests. CI selects the newest available iOS 26 simulator for each device class after #957. Check simulator boot, recap layout, filters and attachment selection on device. No local Xcode available.

@@ -151,6 +151,10 @@ struct ImmersiveFeedView: View {
                 // generate positive feedback or undo an explicit thumbs-down.
                 store.neutralizeQuickSkip(mediaPosts[next])
             }
+            if !offline, collectionTab == nil, presentationActive, store.isForeground,
+               let oldID, key != nil, now.timeIntervalSince(activeSince) >= 1, let previous = mediaPosts.first(where: { $0.stableID == oldID }) {
+                store.rememberWrappedView(previous)
+            }
             activeSince = now
             store.protectImmersivePost(key)
             if let index = mediaPosts.firstIndex(where: { $0.stableID == key }) { activeIndex = index }

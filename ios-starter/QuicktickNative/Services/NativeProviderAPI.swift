@@ -2793,6 +2793,17 @@ extension NativeProviderAPI {
         }
         let embed = row["embed"] as? [String: Any]
         for key in ["url", "description", "content", "title"] { fields.append(text(embed?[key])) }
+        for source in [row, payload] {
+            for key in ["links", "embeds", "files", "attachments"] {
+                fields.append(text(source[key]))
+                fields.append(contentsOf: (source[key] as? [String]) ?? [])
+                for entry in rows(source[key]).prefix(256) {
+                    for field in ["url", "href", "link", "path", "content", "description"] {
+                        fields.append(text(entry[field]))
+                    }
+                }
+            }
+        }
         var attachments = rows(row["attachments"]) + rows(payload["attachments"]) + rows(payload["previews"])
         if let file = row["file"] as? [String: Any] { attachments.insert(file, at: 0) }
         for file in attachments.prefix(256) {
@@ -2814,6 +2825,46 @@ extension NativeProviderAPI {
     // Fetch links only when the user requests the gallery. Never store their
     // decryption fragments in Post, Downloads, or synchronized metadata.
     static func archiveMegaShareLinks(session: URLSession, post: Post) async throws -> [MegaShareLink] {
+        let payload = try await archivePayload(session: session, post: post)
+        return archiveMegaLinks(payload)
+    }
+
+    static func archiveExtras(session: URLSession, post: Post) async throws -> ([Post], [URL]) {
+        guard let provider = post.providerKey else { throw APIError.invalidResponse }
+        let payload = try await archivePayload(session: session, post: post)
+        let items = archiveItems(payload, provider: provider)
+        return (items, archiveWebLinks(payload))
+    }
+
+    // Only expose links on explicit expansion. Never save external URLs in Post.
+    static func archiveWebLinks(_ payload: [String: Any]) -> [URL] {
+        var result: [URL] = []
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return [] }
+        for source in [archiveDetailRow(payload), payload] {
+            var fields = ["content", "description", "body", "url", "link"].map { text(source[$0]) }
+            if let embed = source["embed"] as? [String: Any] { fields.append(text(embed["url"])) }
+            for key in ["links", "embeds", "files", "attachments"] {
+                fields.append(contentsOf: (source[key] as? [String]) ?? [])
+                for entry in rows(source[key]).prefix(128) {
+                    for name in ["href", "link", "url"] { fields.append(text(entry[name])) }
+                }
+            }
+            for raw in fields.prefix(512) where !raw.isEmpty {
+                let value = String(raw.prefix(32768)).replacingOccurrences(of: "&amp;", with: "&")
+                for match in detector.matches(in: value, range: NSRange(value.startIndex..., in: value)) {
+                    guard let url = match.url, url.scheme == "https", url.user == nil, url.password == nil,
+                          let host = url.host?.lowercased(), !host.isEmpty,
+                          !["mega.nz", "www.mega.nz", "mega.co.nz", "www.mega.co.nz"].contains(host),
+                          !result.contains(url) else { continue }
+                    result.append(url)
+                    if result.count == 20 { return result }
+                }
+            }
+        }
+        return result
+    }
+
+    private static func archivePayload(session: URLSession, post: Post) async throws -> [String: Any] {
         guard let provider = post.providerKey, let route = archivePostRoute(post) else { throw APIError.invalidResponse }
         let endpoint = try url(origin(provider).absoluteString
             + "/api/v1/\(route.service)/user/\(route.user)/post/\(route.id)")
@@ -2823,7 +2874,7 @@ extension NativeProviderAPI {
         guard text(row["id"]) == route.id, archiveRowMatchesCreator(row, service: route.service, id: route.user) else {
             throw APIError.invalidResponse
         }
-        return archiveMegaLinks(payload)
+        return payload
     }
 
     static func archiveItems(_ payload: [String: Any], provider: Provider, immersive: Bool = false,
@@ -2843,7 +2894,10 @@ extension NativeProviderAPI {
 
         var attachments: [[String: Any]] = []
         if let main = row["file"] as? [String: Any] { attachments.append(main) }
-        attachments.append(contentsOf: self.rows(row["attachments"]))
+        else if let path = row["file"] as? String { attachments.append(["path": path]) }
+        attachments.append(contentsOf: archiveFiles(row["attachments"]))
+        attachments.append(contentsOf: archiveFiles(row["files"]))
+        if payload["post"] != nil { attachments.append(contentsOf: archiveFiles(payload["files"])) }
         // Artist/title metadata is useful but does not prove the identities
         // of people in real-life images or the content of opaque attachments.
         let author = text(row["artist"] ?? row["creator"] ?? row["user"])
@@ -2881,11 +2935,11 @@ extension NativeProviderAPI {
         // Count eligible media, not covers or ZIPs. Keep each original
         // attachment index in the stable key across Home and Immersive.
         for (index, file) in attachments.prefix(256).enumerated() {
-            let name = text(file["name"]), path = text(file["path"])
+            let name = text(file["name"]), path = text(file["path"]).isEmpty ? text(file["url"]) : text(file["path"])
             guard let media = archiveMediaURL(path: path, provider: provider, server: text(file["server"])) else { continue }
             let recognizedKind = mediaKind(media.pathExtension) ?? mediaKind((name as NSString).pathExtension)
             let attachmentID = "\(provider.rawValue):\(service):\(user):\(id):\(index)"
-            if !immersive && !videosOnly && recognizedKind != "image",
+            if !immersive && !videosOnly && (provider != .kemono || recognizedKind != "image"),
                summarySeen.insert(media.absoluteString).inserted {
                 let filename = name.isEmpty || !MegaShareLink.links(in: name).isEmpty ? media.lastPathComponent : (name as NSString).lastPathComponent
                 let ext = (filename as NSString).pathExtension.lowercased()
@@ -2939,14 +2993,15 @@ extension NativeProviderAPI {
             let siblings = summaries.filter { $0.id != limited[index].stableID }
             if !siblings.isEmpty { limited[index].attachmentSummaries = siblings }
             if hasMegaFolder { limited[index].hasMegaFolder = true }
-        } else if hasMegaFolder {
+        } else if hasMegaFolder || (!immersive && !videosOnly && provider == .pawchive && result.isEmpty) {
             var post = Post(key: "\(provider.rawValue):\(service):\(user):\(id):cloud",
-                            id: id, provider: provider.rawValue, tags: tags, pageUrl: pageURL, type: "cloud")
+                            id: id, provider: provider.rawValue, tags: tags, pageUrl: pageURL, type: hasMegaFolder ? "cloud" : "source")
             post.caption = title
             post.creator = author
             post.category = service
             post.createdAt = timestamp
-            post.hasMegaFolder = true
+            post.hasMegaFolder = hasMegaFolder
+            post.attachmentSummaries = summaries
             if locallyMatching.allSatisfy({ containsKeyword($0, in: post) }) { limited.append(post) }
         }
         if hasMegaFolder, let group = limited.first(where: { $0.hasMegaFolder == true })?.linkedMediaGroupID {
@@ -2957,9 +3012,19 @@ extension NativeProviderAPI {
 
     // Detail responses on newer Kemono/Coomer deployments separate post
     // metadata from the file records that name each attachment's CDN server.
+    private static func archiveFiles(_ value: Any?) -> [[String: Any]] {
+        ((value as? [Any]) ?? []).map { entry in
+            var file = entry as? [String: Any] ?? [:]
+            if text(file["path"]).isEmpty {
+                file["path"] = (entry as? String) ?? text(file["url"])
+            }
+            return file
+        }
+    }
+
     static func archiveDetailRow(_ payload: [String: Any]) -> [String: Any] {
         guard var post = payload["post"] as? [String: Any] else { return payload }
-        let originals = rows(payload["attachments"])
+        let originals = archiveFiles(payload["attachments"])
         func identity(_ file: [String: Any]) -> String? {
             let raw = text(file["path"])
             guard !raw.isEmpty else { return nil }
@@ -2989,7 +3054,7 @@ extension NativeProviderAPI {
         }
         // Preserve the nested attachment indices. Append originals that
         // exist only in the outer envelope, not preview-only metadata.
-        var attachments = rows(post["attachments"]).map(merged)
+        var attachments = archiveFiles(post["attachments"]).map(merged)
         for file in attachments { if let key = identity(file) { seen.insert(key) } }
         for file in originals {
             guard let key = identity(file), seen.insert(key).inserted else { continue }
