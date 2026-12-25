@@ -273,17 +273,12 @@ struct PostCardView: View {
                 guard post.isImmersiveMedia || displaysVideo else { stopPlayback(); return }
                 guard store.inlinePlaybackID == post.stableID, store.activeTab == playbackTab, store.isForeground, !store.isStudioPresented, !store.isManualVisualScanRunning else { stopPlayback(); return }
                 guard autoplayVideos || manualPlaybackRequested else { stopPlayback(); return }
-                // Erome Home shows unresolved album summaries. Autoplaying
-                // them performs an album HTML fetch (and sometimes WebKit)
-                // every time the user scrolls past. Explicit Play still works.
-                guard !post.isUnresolvedEromePreview || manualPlaybackRequested else {
-                    stopPlayback(); return
-                }
+                // Resolve only the settled active album. Fast swipes cancel the task.
                 // Autoplay is optional during a fast Home swipe. Wait for a
                 // stable candidate before opening a stream; explicit Play and
                 // Immersive playback remain immediate.
                 if playbackTab == 0 && !manualPlaybackRequested {
-                    do { try await Task.sleep(for: .milliseconds(115)) } catch { return }
+                    do { try await Task.sleep(for: .milliseconds(post.isUnresolvedEromePreview ? 350 : 115)) } catch { return }
                     guard !Task.isCancelled, store.inlinePlaybackID == post.stableID,
                           store.activeTab == playbackTab, store.isForeground,
                           !store.isManualVisualScanRunning else { return }
