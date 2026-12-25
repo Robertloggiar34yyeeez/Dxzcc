@@ -1,6 +1,6 @@
 # AGENTS.md — QuickTick / STEAMNX2
 
-**Build 85 — App-managed OnlyBops likes, ranking and downloads.**
+**Build 86 — Library layout, original downloads and creator search.**
 
 **Living engineering handoff.** Read this file before touching the repository. The actual remote source, checked-out commit, and GitHub Actions records override any stale status below. This file must change alongside every feature/fix and whenever new build or regression evidence is discovered.
 
@@ -21,6 +21,8 @@ The user's priorities are native playback, fast first paint, responsive scrollin
 
 
 ## 2. Start here — active development
+
+Build 86 on PR #51 supersedes the historical table below. Parent d2eb4fa, run 51788514302 observed in progress. See latest entry.
 
 <!-- BEGIN LIVE STATUS -->
 **Snapshot: 25 December 2026 (Europe/Berlin), checked against GitHub.**
@@ -216,3 +218,7 @@ HomeFeedView switches to a native OnlyBops catalog in place. Home's underlying p
 
 ### Build 85
 HomeFeedView maps catalog entries to QuickTick Posts, uses local favorites and DownloadManager, and ranks unseen candidates by OnlyBops creator and format likes on catalog load. NativeProviderAPI accepts same-site HTTPS media routes without file extensions. Added synthetic ranking and identity tests. Check persistence, Downloads playback, preview handling and compact layouts on device. No OnlyBops engagement API. Provider enum filters remain separate.
+
+## Build 86 · 25 December 2026
+
+RootView reserves actual dock height on nonimmersive screens. DownloadsFeedView uses a bottom selection bar, numbered rows and deletion summary. HomeFeedView uses compact Rule34 topics, a reduced-motion aware loader and shared creator search field. Post persists preview status. DownloadManager resolves OnlyBops previews against the exact full catalog item, checks video payloads and uses MIME extensions. Static source and version checks only. Verify small phone, mini player, selection and offline files, live Rule34 connectivity and creator lookup on device. CI pending.

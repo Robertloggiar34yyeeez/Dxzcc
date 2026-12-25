@@ -235,7 +235,10 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
                 // advertised. Resolve a fresh source on retry or if the post only
                 // has a poster or watch-page link.
                 let media: ResolvedMedia
-                if !refreshSource, hanimeVariant == 0,
+                if post.provider == "onlybops", post.onlyBopsPreview == true || URL(string: post.mediaUrl)?.path == "/preview-media" {
+                    let original = try await OnlyBopsCatalog.original(for: post)
+                    media = try await resolveSource(original, false, 0)
+                } else if !refreshSource, hanimeVariant == 0,
                    let advertised = DownloadSourcePolicy.advertisedHanimeMedia(for: post) {
                     media = advertised
                 } else {
@@ -815,6 +818,17 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
             if record.kind == .file { try? FileManager.default.removeItem(at: location) }
             return
         }
+        if record.kind == .file, record.mediaType == "video",
+           record.provider == "onlybops" || record.provider.lowercased() == "rule34",
+           let handle = try? FileHandle(forReadingFrom: location) {
+            let header = handle.readData(ofLength: 256)
+            try? handle.close()
+            if DownloadResponseValidator.invalidVideoPayload(header) {
+                try? FileManager.default.removeItem(at: location)
+                failedTransfer(key, reason: "The source did not return a video file.")
+                return
+            }
+        }
         var verifiedLocation = location
         var verifiedKind = record.kind
         var bookmark: Data?
@@ -1085,7 +1099,10 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
             }
             let dir = root.appendingPathComponent(Self.safeName(key))
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let ext = downloadTask.originalRequest?.url?.pathExtension ?? ""
+            let types = ["image/jpeg":"jpg", "image/png":"png", "image/webp":"webp",
+                         "image/gif":"gif", "image/heic":"heic", "image/avif":"avif",
+                         "video/mp4":"mp4", "video/quicktime":"mov", "video/webm":"webm"]
+            let ext = types[response?.mimeType?.lowercased() ?? ""] ?? downloadTask.originalRequest?.url?.pathExtension ?? ""
             let file = dir.appendingPathComponent("media-" + UUID().uuidString + "." + (ext.isEmpty ? "mp4" : ext))
             // The temporary file disappears after this callback: move before dispatching to MainActor.
             try FileManager.default.moveItem(at: location, to: file)

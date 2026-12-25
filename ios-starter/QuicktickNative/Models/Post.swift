@@ -267,6 +267,7 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
     var width: Double?
     var height: Double?
     var caption: String?
+    var onlyBopsPreview: Bool?
     var creator: String?
     var category: String?
     var createdAt: Double?
@@ -360,7 +361,7 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case key, id, provider, score, tags, mediaUrl, previewUrl, thumbUrl, pageUrl, type, embedUrl, width, height, caption, creator, category, createdAt
+        case onlyBopsPreview, key, id, provider, score, tags, mediaUrl, previewUrl, thumbUrl, pageUrl, type, embedUrl, width, height, caption, creator, category, createdAt
         case seriesID, seriesTitle, seriesPosterURL, episodePosterURL, episodeCoverURL, attachmentSummaries, contentRating, nativeVideoURL, hasMegaFolder
     }
 
@@ -388,6 +389,7 @@ struct Post: Codable, Identifiable, Hashable, Sendable, Equatable {
         nativeVideoURL = try? c.decode(String.self, forKey: .nativeVideoURL)
         hasMegaFolder = try? c.decode(Bool.self, forKey: .hasMegaFolder)
         width = try? c.decode(Double.self, forKey: .width); height = try? c.decode(Double.self, forKey: .height)
+        onlyBopsPreview = try? c.decode(Bool.self, forKey: .onlyBopsPreview)
         caption = try? c.decode(String.self, forKey: .caption); creator = try? c.decode(String.self, forKey: .creator); category = try? c.decode(String.self, forKey: .category); createdAt = try? c.decode(Double.self, forKey: .createdAt)
         seriesID = try? c.decode(String.self, forKey: .seriesID)
         seriesTitle = try? c.decode(String.self, forKey: .seriesTitle)

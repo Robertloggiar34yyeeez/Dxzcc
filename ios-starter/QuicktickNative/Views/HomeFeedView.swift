@@ -360,9 +360,7 @@ struct HomeFeedView: View {
                                           weight: AppTheme.isDeSlopified ? .semibold : .bold,
                                           design: AppTheme.isDeSlopified ? .default : .rounded))
                             .tracking(AppTheme.isDeSlopified ? -0.4 : -1.3)
-                        Text(store.feedSort == "recommended" ? "Selected for your interests" : "Popular from your sources")
-                            .font(.subheadline)
-                            .foregroundStyle(AppTheme.secondaryLabel)
+
                             .accessibilityIdentifier("home-title")
                     }
                     Spacer()
@@ -497,7 +495,7 @@ struct HomeFeedView: View {
                     homeCategoryRow
                 } else if store.selectedProvider == .hanime || store.selectedProvider == .rule34 ||
                             (suggestedThemesEnabled && !themeSuggestions.isEmpty) {
-                    suggestedThemeRow
+                    if !store.posts.isEmpty || store.lastError == nil { suggestedThemeRow }
                 }
                 if store.selectedProvider == .hanime, let error = store.lastError,
                    !store.posts.isEmpty, !store.isLoading {
@@ -514,7 +512,7 @@ struct HomeFeedView: View {
                     RoundedRectangle(cornerRadius: 22)
                         .fill(AppTheme.surface)
                         .frame(height: 220)
-                        .overlay { ProgressView().tint(AppTheme.accent) }
+                        .overlay { CinemaLoader() }
                         .accessibilityIdentifier("feed-restoring")
                 } else if let error = store.lastError, store.posts.isEmpty, store.bootstrapped, !store.isLoading {
                     ContentUnavailableView { Label("Could not load feed", systemImage: "wifi.exclamationmark") } description: { Text(error) } actions: {
@@ -564,13 +562,7 @@ struct HomeFeedView: View {
                         .onAppear { maybeLoadMoreAfterUserScroll(visibleID: post.stableID) }
                 }
                 if store.isLoading {
-                    RoundedRectangle(cornerRadius: 22).fill(AppTheme.surface).frame(height: 220)
-                        .overlay {
-                            VStack(spacing: 7) {
-                                InfinityLoader(size: 46)
-                                Text("Loading posts").font(.caption).foregroundStyle(AppTheme.secondaryLabel)
-                            }
-                        }
+                    CinemaLoader().frame(maxWidth: .infinity).frame(height: 110)
                         .accessibilityIdentifier("feed-loading")
                 }
                 if store.hasMore {
@@ -596,7 +588,7 @@ struct HomeFeedView: View {
         }
         let scrollControls = restoredScroll
         .overlay(alignment: .bottomLeading) {
-            if !isScrollMoving {
+            if !isScrollMoving && !store.posts.isEmpty {
                 Button {
                     withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("home-top", anchor: .top) }
                 } label: {
@@ -964,8 +956,13 @@ struct HomeFeedView: View {
                                                            excluded: current.excluded)
                                 Task { await store.refresh() }
                             } label: {
-                                HomeArtworkChip(title: theme.label, imageURL: theme.imageURL,
-                                                selected: selected)
+                                if store.selectedProvider == .rule34 {
+                                    Text(theme.label).font(.subheadline.bold()).lineLimit(1)
+                                        .padding(.horizontal, 16).frame(minHeight: 44)
+                                        .background(selected ? AppTheme.accent : AppTheme.surface, in: Capsule())
+                                } else {
+                                    HomeArtworkChip(title: theme.label, imageURL: theme.imageURL, selected: selected)
+                                }
                             }
                             .buttonStyle(QuicktickPressStyle())
                             .accessibilityLabel("Suggested theme: \(theme.label)")
@@ -2334,8 +2331,18 @@ enum OnlyBopsCatalog {
         var result = Post(key: "onlybops:" + item.id, id: item.id, provider: "onlybops",
                           tags: [item.folder], mediaUrl: item.source.absoluteString,
                           previewUrl: thumb, thumbUrl: thumb, type: item.video ? "video" : "image")
+        result.onlyBopsPreview = item.preview
         result.creator = item.folder
         return result
+    }
+
+    static func original(for post: Post) async throws -> Post {
+        guard let folder = post.creator ?? post.tags.first else { throw URLError(.badURL) }
+        let bytes = try await read(endpoint("list", folder: folder))
+        guard let match = try parse(bytes, folder: folder).first(where: {
+            $0.id == post.id && !$0.preview && $0.video == (post.type == "video")
+        }) else { throw APIError.server("No original file is available for this preview.") }
+        return self.post(match)
     }
 
     static func ranked(_ rows: [Item], favorites: [String: Post]) -> [Item] {
@@ -2458,8 +2465,10 @@ private struct OnlyBopsScreen: View {
         VStack(spacing: 8) {
             HStack {
                 Button { directory = true } label: {
-                    Label(creator ?? "OnlyBops", systemImage: "person.crop.circle.badge.magnifyingglass")
-                        .lineLimit(1)
+                    Label(creator ?? "Search creators", systemImage: "magnifyingglass")
+                        .foregroundStyle(.white).lineLimit(1)
+                        .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .background(.thinMaterial, in: Capsule())
                 }
                 if creator != nil {
                     Button("Clear") { creator = nil }.fixedSize().frame(minHeight: 44)
@@ -2476,7 +2485,7 @@ private struct OnlyBopsScreen: View {
             ZStack {
                 Color.black
                 if !items.isEmpty { pager }
-                if loading && items.isEmpty { ProgressView() }
+                if loading && items.isEmpty { CinemaLoader() }
                 else if items.isEmpty && !loading {
                     VStack {
                         Text(failed ? "Couldn’t load OnlyBops" : "No matching media")
@@ -2560,7 +2569,10 @@ private struct OnlyBopsScreen: View {
                 }
             }
             .navigationTitle("Creators")
-            .searchable(text: $search)
+            .safeAreaInset(edge: .top) {
+                CollectionSearchField(text: $search, placeholder: "Search creators", identifier: "onlybops-search")
+                    .padding(.horizontal)
+            }
             .toolbar { Button("Close") { directory = false } }
             .task(id: directoryRetry) {
                 guard names.isEmpty else { return }
@@ -2594,7 +2606,7 @@ private struct OnlyBopsScreen: View {
                             Button(item.folder) {
                                 if mode == "Trending" || mode == "For You" { mode = "Newest" }
                                 creator = item.folder
-                            }.lineLimit(1).frame(minHeight: 44)
+                            }.lineLimit(1).layoutPriority(-1).frame(minHeight: 44)
                             Spacer(minLength: 0)
                             OnlyBopsActions(post: OnlyBopsCatalog.post(item), preview: item.preview,
                                             downloads: store.downloads)
@@ -2635,9 +2647,8 @@ private struct OnlyBopsActions: View {
                     .foregroundStyle(liked ? Color.pink : Color.white)
                     .frame(width: 44, height: 44)
             }.accessibilityLabel(liked ? "Unlike" : "Like")
-            if preview {
-                Text("Preview").font(.caption).fixedSize()
-            } else {
+            Group {
+                if preview { Text("Preview").font(.caption) }
                 Button {
                     if let record, record.state == .paused { downloads.resume(record) }
                     else { store.download(post) }
@@ -2648,14 +2659,14 @@ private struct OnlyBopsActions: View {
                         case .queued, .downloading: ProgressView().controlSize(.small)
                         case .paused: Image(systemName: "play.circle")
                         case .failed: Image(systemName: "arrow.clockwise")
-                        default: Image(systemName: "arrow.down.circle")
+                        default: Image(systemName: preview ? "arrow.down.to.line.circle" : "arrow.down.circle")
                         }
                     }.frame(width: 44, height: 44)
                 }
                 .disabled(record?.state == .complete || record?.state == .queued || record?.state == .downloading)
                 .accessibilityLabel(record?.state == .complete ? "Downloaded" : "Download")
             }
-        }.fixedSize()
+        }.fixedSize().background(.ultraThinMaterial, in: Capsule())
     }
 }
 
@@ -2707,5 +2718,21 @@ private struct OnlyBopsPlayer: View {
             next.play()
         }
         .onDisappear { player?.pause(); player = nil }
+    }
+}
+
+private struct CinemaLoader: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var sweep = false
+    var body: some View {
+        ZStack {
+            Capsule().fill(.white.opacity(0.12)).frame(width: 132, height: 3)
+            Capsule().fill(AppTheme.gradient).frame(width: 48, height: 3)
+                .shadow(color: AppTheme.accent, radius: 8)
+                .offset(x: reduceMotion ? 0 : (sweep ? 42 : -42))
+                .animation(reduceMotion ? nil : .easeInOut(duration: 1.05).repeatForever(autoreverses: true), value: sweep)
+        }
+        .frame(height: 44).onAppear { sweep = true }
+        .accessibilityElement(children: .ignore).accessibilityLabel("Loading media")
     }
 }

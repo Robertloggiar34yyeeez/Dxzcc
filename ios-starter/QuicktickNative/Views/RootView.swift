@@ -319,7 +319,8 @@ struct RootView: View {
         let dockGapHeight: Int = Swift.max(0, dockItemCount - 1) * 10
         let createGapHeight: Int = aiTabVisible ? 6 : 0
         let sideLength: CGFloat = CGFloat(dockItemHeight + dockGapHeight + createGapHeight)
-        return ZStack(alignment: .bottom) {
+        return VStack(spacing: 0) {
+            ZStack(alignment: .bottom) {
             activeFeed
                 // Swapping two live media stacks through an animated
                 // transition briefly doubled decoding and player work.
@@ -330,15 +331,14 @@ struct RootView: View {
                 // on one side shifted every iPad post away from the physical
                 // screen center, including immersive Favorites and Downloads.
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    // Lists reserve space to scroll past the floating bar;
-                    // immersive clips, including Likes/Downloads, fill the
-                    // canvas behind its translucent controls.
-                    if !sideNavigation && !immersiveCanvas {
-                        Color.clear.frame(height: store.audio.currentPost == nil ? 76 : 154)
-                    }
+            if !sideNavigation && immersiveCanvas {
+                VStack(spacing: 3) {
+                    BackgroundAudioMiniPlayer(audio: store.audio).padding(.horizontal, 12)
+                    bottomDock(axisLength: bottomLength, floating: false)
                 }
-            if !sideNavigation {
+            }
+            }
+            if !sideNavigation && !immersiveCanvas {
                 VStack(spacing: 3) {
                     BackgroundAudioMiniPlayer(audio: store.audio)
                         .padding(.horizontal, 12)

@@ -356,17 +356,7 @@ private struct DownloadContent: View {
     }
     var body: some View {
         VStack(spacing: 0) {
-            // Reserve real layout space above the scrolling content. This
-            // keeps the bulk actions separate from the floating navigation dock.
-            if selecting && !immersive {
-                selectionControls
-                    .frame(maxWidth: AppTheme.feedWidth)
-                    .padding(.horizontal, AppTheme.contentMargin)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity)
-                    .background(AppTheme.surface)
-                    .layoutPriority(1)
-            }
+
             ZStack {
                 GeometryReader { geometry in
                 ScrollViewReader { scrollProxy in
@@ -453,7 +443,9 @@ private struct DownloadContent: View {
                         ContentUnavailableView("No matching downloads", systemImage: "magnifyingglass", description: Text("Try another title, tag, or provider."))
                             .padding(.horizontal, AppTheme.contentMargin)
                     }
-                    ForEach(filteredRecords) { record in
+                    ForEach(Array(filteredRecords.enumerated()), id: \.element.key) { index, record in
+                        VStack(spacing: 4) {
+                            if selecting { Text("#\(index + 1) · \(record.title)").font(.caption.bold()).lineLimit(1).foregroundStyle(selectedKeys.contains(record.key) ? AppTheme.accent : AppTheme.secondaryLabel) }
                         if record.state == .complete {
                             // Transfer progress changes the parent several times a second.
                             // Equatable completed rows keep expensive media/card state
@@ -478,11 +470,13 @@ private struct DownloadContent: View {
                         }
                     }
                 }
+                    }
                 // Match Home: controls retain a readable gutter, while cards
                 // occupy the full feed column (up to 680pt on iPad).
                 .frame(maxWidth: AppTheme.feedWidth)
                 .padding(.vertical, AppTheme.contentMargin)
                 .frame(maxWidth: .infinity)
+                .padding(.bottom, 24)
                 }
                 .onChange(of: scrollToTopRevision) { _, _ in
                     immersive = false
@@ -500,6 +494,10 @@ private struct DownloadContent: View {
                                   onClose: { immersive = false })
                     .transition(.move(edge: .trailing))
             }
+            }
+            if selecting && !immersive {
+                    selectionControls.frame(maxWidth: AppTheme.feedWidth)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
             }
         }
             .scrollContentBackground(.hidden).background(ThemeBackdrop()).navigationTitle("Downloads")
@@ -604,7 +602,7 @@ private struct DownloadContent: View {
                     selecting = false
                 }
                 Button("Cancel", role: .cancel) {}
-            } message: { Text("The saved files will be removed from this device. This cannot be undone.") }
+            } message: { Text(removalSummary) }
             .onAppear {
                 refreshCatalog(manager.records, force: true)
                 onImmersiveChange(immersive)
@@ -626,6 +624,15 @@ private struct DownloadContent: View {
                 onImmersiveChange(false)
             }
     }
+    private var removalSummary: String {
+        let rows = filteredRecords.enumerated().filter { selectedKeys.contains($0.element.key) }
+        let labels = rows.prefix(4).map { index, record in
+            "#\(index + 1)  \(record.title) · \(record.provider)"
+        }
+        let more = rows.count > 4 ? "\n+ \(rows.count - 4) more" : ""
+        return labels.joined(separator: "\n") + more + "\nThis removes the selected files from this device."
+    }
+
     private var selectionControls: some View {
         VStack(spacing: 10) {
             HStack(spacing: 8) {
@@ -655,8 +662,8 @@ private struct DownloadContent: View {
             .font(.subheadline.weight(.semibold))
             .buttonStyle(.bordered)
         }
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 18))
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(AppTheme.border))
         .accessibilityIdentifier("downloads-selection-controls")
     }
