@@ -2711,7 +2711,7 @@ extension NativeProviderAPI {
         }
         let localTerms = creator != nil
             ? terms.filter { archiveCreatorRoute($0) == nil }
-            : ((usedFallback || (provider == .pawchive && videoTerms == nil)) ? terms : [])
+            : ((usedFallback || provider == .coomer || (provider == .pawchive && videoTerms == nil)) ? terms : [])
         // Reuse the formatter for all rows on this page, rather than constructing one per post.
         let dateFormatter = ISO8601DateFormatter()
         let visible = raw.flatMap { row -> [Post] in

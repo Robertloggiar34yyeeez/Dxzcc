@@ -538,10 +538,12 @@ final class AppStore: ObservableObject {
     private(set) var selectedTopicTerm: String?
     var searchDrafts: [Int: SearchDraft] = [:]
     func commitSearch(query: String, sort: String) {
+        let clearCoomerFeed = selectedProvider == .coomer && !query.isEmpty && query != queryText
         if query != queryText { selectedTopicTerm = nil }
         committingSearch = true
         queryText = query; feedSort = sort
         committingSearch = false
+        if clearCoomerFeed { invalidateFeed() }
     }
     /// The topic chip is a curated recommendation filter, distinct from the
     /// user's free-form Search. Popular always keeps the provider's native

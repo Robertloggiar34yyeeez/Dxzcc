@@ -1138,6 +1138,20 @@ final class NativeProviderAPITests: XCTestCase {
         XCTAssertTrue(empty.items.isEmpty)
     }
 
+    func testCoomerSubmitRequiresUniqueCreatorBeforeFetchingPosts() async throws {
+        let (api, session) = client(); defer { session.invalidateAndCancel() }
+        NativeProviderProtocol.log.reset()
+        let reference = try await api.coomerSearchReference("fixture_artist")
+        XCTAssertEqual(reference, "creator:fanbox:42")
+        do {
+            _ = try await api.coomerSearchReference("user1")
+            XCTFail("Unknown names must leave search open")
+        } catch APIError.server(_) {}
+        XCTAssertFalse(NativeProviderProtocol.log.snapshot().contains { $0.url?.path.contains("/posts") == true })
+        let entries = ["1", "2"].map { ArchiveCreator(name: "user1", service: "fanbox", id: $0, favorites: 0) }
+        XCTAssertNil(ArchiveCreator.exactReference(in: entries, query: "user1"))
+    }
+
     func testCoomerReturnBeforePredictionsUsesCreatorRoute() async throws {
         let (api, session) = client(); defer { session.invalidateAndCancel() }
         NativeProviderProtocol.log.reset()

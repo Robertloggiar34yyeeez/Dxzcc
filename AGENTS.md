@@ -1,6 +1,6 @@
 # AGENTS.md — QuickTick / STEAMNX2
 
-**Build 80 — Home galleries. CI and device verification pending.**
+**Build 81 — Resolve Coomer creator names before submitting. CI and device verification pending.**
 
 **Living engineering handoff.** Read this file before touching the repository. The actual remote source, checked-out commit, and GitHub Actions records override any stale status below. This file must change alongside every feature/fix and whenever new build or regression evidence is discovered.
 
@@ -31,11 +31,11 @@ The user's priorities are native playback, fast first paint, responsive scrollin
 | Active branch | `feat/quicktick-build80-archive-pager` |
 | Pull request | [#47](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/47), open, unmerged |
 | App source | [1b3a36c](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/1b3a36c1c0b798e4c6fa8d44fe16d132eee4d09c) |
-| Native iOS | [#960 / 51759274264](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51759274264), job 160010429105 queued. Check validation, archive, artifacts and test gates. |
+| Native iOS | [#960 / 51759274264](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51759274264), Build 80 job 160010429105 failed in iPhone tests. IPA 17839203573 uploaded. Log 17841724628 shows five passing Coomer tests and failures in immersive snapping, download actions, hiding AI and edge navigation. Native results 17842308850. |
 | Parent pull request | [#46](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/46), open, unmerged |
 | PR base | `feat/quicktick-build62-mega-gallery` |
 | Parent app-source commit | [b5575cb](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/b5575cbbcee1b5a33e83c98bbc438180fc004699) |
-| Version / build | 1.4 / 80 (verified in `project.yml` and both app project configurations) |
+| Version / build | 1.4 / 81 (verified in `project.yml` and both app project configurations) |
 | Parent native iOS workflow | [#959 / 51752654774](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774), attempt 1, [ios · 159988904692](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/job/159988904692). Swift/project validation (6) and package resolution (24) passed. Archive and IPA upload passed (artifact 17837147711). Simulator compilation (29) in progress. |
 | Runner / toolchain | Apple Silicon `macos-15`, Xcode 26.3 (workflow also allows `macos-26`) |
 | Build 77 job | [ios · 159631887019](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095/job/159631887019), attempt 1 |
@@ -127,6 +127,8 @@ Validation checklist:
 - Wrapped is an original cinematic editorial experience: full-bleed liked artwork, dark luxury palette, artwork-driven blur/color, large headings, slow zooms, crossfades, minimal controls, private reveal and a Reduce Motion path. Use actual available metadata and liked posts, retain clear period and evidence. Keep sample/mockup data separate from real likes; never expose private posts automatically or in public build artifacts.
 
 ## 6. Recent implementation record and unresolved verification
+
+Build 81 on PR #47. Test typing user1 and pressing Return before predictions on both tabs. Only submit a unique creator route, retain exclusions, and clear previous posts on commit even if loading fails. Check ambiguous names, missing names, provider denial, changing text during lookup and pagination. Verify keyword mode rejects unrelated rows. Build 80 source and CI are recorded above.
 
 | Build | Landed changes | Verification / next check |
 |---|---|---|
