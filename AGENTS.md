@@ -30,13 +30,14 @@ The user's priorities are native playback, fast first paint, responsive scrollin
 | Repo | [Robertloggiar34yyeeez/Dxzcc](https://github.com/Robertloggiar34yyeeez/Dxzcc) |
 | Active branch | `feat/quicktick-build80-archive-pager` |
 | Pull request | [#47](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/47), open, unmerged |
-| App source | [1b3a36c](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/1b3a36c1c0b798e4c6fa8d44fe16d132eee4d09c) |
+| Build 81 source | `59856fab86a67045a8ae896c97b1b03e2c41678e` |
+| Build 80 source | [1b3a36c](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/1b3a36c1c0b798e4c6fa8d44fe16d132eee4d09c) |
 | Native iOS | [#960 / 51759274264](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51759274264), Build 80 job 160010429105 failed in iPhone tests. IPA 17839203573 uploaded. Log 17841724628 shows five passing Coomer tests and failures in immersive snapping, download actions, hiding AI and edge navigation. Native results 17842308850. |
 | Parent pull request | [#46](https://github.com/Robertloggiar34yyeeez/Dxzcc/pull/46), open, unmerged |
 | PR base | `feat/quicktick-build62-mega-gallery` |
 | Parent app-source commit | [b5575cb](https://github.com/Robertloggiar34yyeeez/Dxzcc/commit/b5575cbbcee1b5a33e83c98bbc438180fc004699) |
 | Version / build | 1.4 / 81 (verified in `project.yml` and both app project configurations) |
-| Parent native iOS workflow | [#959 / 51752654774](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774), attempt 1, [ios · 159988904692](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/job/159988904692). Swift/project validation (6) and package resolution (24) passed. Archive and IPA upload passed (artifact 17837147711). Simulator compilation (29) in progress. |
+| Parent native iOS workflow | [#959 / 51752654774](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774), attempt 1, [ios · 159988904692](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/job/159988904692). Swift/project validation (6) and package resolution (24) passed. Archive, packaging, IPA upload, simulator compilation and unit gate passed (26–30). First failure at iPhone step 31. iPad (33) and screenshot export (34) passed. [Unsigned IPA](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/artifacts/17837147711) listed, unexpired. |
 | Runner / toolchain | Apple Silicon `macos-15`, Xcode 26.3 (workflow also allows `macos-26`) |
 | Build 77 job | [ios · 159631887019](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51643318095/job/159631887019), attempt 1 |
 | Build 77 last observed gate / first failure | Archive, packaging, IPA upload and simulator test compilation passed (26–29). First failure at step 30 (`Native unit tests gate`) on 24 Dec 2026 at 19:18:37 UTC. iPhone tests cancelled (31), iPad skipped (33). Run cancelled. |
@@ -44,6 +45,8 @@ The user's priorities are native playback, fast first paint, responsive scrollin
 | Last earlier observed IPA | [#951](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51573373629) had an unsigned IPA artifact, but unit and iPhone UI test gates failed |
 
 Recent runs (numbers are workflow run numbers, not app builds):
+
+- 25 Dec 2026 · `b5575cb` · [#959 attempt 1](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51752654774/attempts/1) passed steps 26–30, including the unit gate that failed on #957. Run and job failed first at step 31 (Build and test native iOS app). iPad and screenshot export passed. Job log unavailable here. IPA, iPhone log and native results verified by metadata only. Identify the failing test or launch error before changing code, confirm iOS 26 runtime and review screenshots and device behavior.
 
 | Build / run | Observed outcome |
 |---|---|
