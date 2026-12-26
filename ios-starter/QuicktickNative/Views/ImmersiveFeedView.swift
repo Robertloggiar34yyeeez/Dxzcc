@@ -825,7 +825,7 @@ private struct ImmersiveItemView: View {
                         .scaleEffect(scale, anchor: .bottomTrailing)
                         .padding(.trailing, geo.size.width > 600 ? 30 : 14)
                         .padding(.bottom, max(min(110, max(76, geo.size.height * 0.12)),
-                                              post.type.lowercased() == "video" ? controlsBottomClearance + 44 : 0))
+                            controlsBottomClearance + (post.type.lowercased() == "video" ? 44 : 8)))
                 }
             }
             .overlay(alignment: .bottom) {
@@ -874,9 +874,10 @@ private struct ImmersiveItemView: View {
                                 .frame(minHeight: 44)
                         }
                     }.multilineTextAlignment(.center)
-                        .padding(16).frame(maxWidth: 260)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-                        .padding(.horizontal, 65)
+                .padding(16).frame(maxWidth: 260)
+                .background(AppTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 18))
+                .overlay(RoundedRectangle(cornerRadius: 18).stroke(AppTheme.border).allowsHitTesting(false))
+                .padding(.leading, 14).padding(.trailing, geo.size.width > 600 ? 112 : 88)
                 } else if active, !offline, !collection, let message = store.lastError {
                     Button { Task { await store.loadMore(immersive: true) } } label: {
                         VStack { Text(message); Text("Load more").bold() }.font(.caption).padding(12)

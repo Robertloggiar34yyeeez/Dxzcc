@@ -235,7 +235,10 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
                 // advertised. Resolve a fresh source on retry or if the post only
                 // has a poster or watch-page link.
                 let media: ResolvedMedia
-                if !refreshSource, hanimeVariant == 0,
+                if post.provider == "onlybops", post.onlyBopsPreview == true || URL(string: post.mediaUrl)?.path == "/preview-media" {
+                    let original = try await OnlyBopsCatalog.original(for: post)
+                    media = try await resolveSource(original, false, 0)
+                } else if !refreshSource, hanimeVariant == 0,
                    let advertised = DownloadSourcePolicy.advertisedHanimeMedia(for: post) {
                     media = advertised
                 } else {
@@ -502,7 +505,7 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
 
     /// The Files picker grants temporary read permission. Copy the real file
     /// into a private staging directory before verification and catalog commit.
-    func importLocalMedia(_ source: URL) async throws {
+    func importLocalMedia(_ source: URL, generation: StudioGenerationMetadata? = nil) async throws {
         let ext = source.pathExtension.lowercased()
         guard source.isFileURL, let kind = MegaGalleryItem.kind(for: ext) else {
             throw APIError.server("Choose a supported video, audio, image or GIF file.")
@@ -519,21 +522,26 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
                   let count = info.fileSize, count > 0, Int64(count) <= 2 * 1024 * 1024 * 1024 else {
                 throw APIError.server("Choose a regular file smaller than 2 GB.")
             }
-            if ["image", "gif"].contains(kind), count > 30 * 1024 * 1024 {
+            if generation == nil, ["image", "gif"].contains(kind), count > 30 * 1024 * 1024 {
                 throw APIError.server("Images and GIFs must be smaller than 30 MB.")
             }
             try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
-            try FileManager.default.copyItem(at: source, to: copy)
+            if generation != nil {
+                do { try FileManager.default.linkItem(at: source, to: copy) }
+                catch { try FileManager.default.copyItem(at: source, to: copy) }
+            } else {
+                try FileManager.default.copyItem(at: source, to: copy)
+            }
             return Int64(count)
         }.value
         try Task.checkCancellation()
-        let item = MegaGalleryItem(id: key, name: String(source.lastPathComponent.prefix(240)),
+        let item = MegaGalleryItem(id: key, name: generation?.model ?? String(source.lastPathComponent.prefix(240)),
             kind: kind, fileExtension: ext, size: size, handle: nil)
         let post = Post(key: key, id: key, provider: "local", type: kind)
-        try await saveLocalMedia(copy, item: item, post: post, group: nil)
+        try await saveLocalMedia(copy, item: item, post: post, group: nil, generation: generation)
     }
 
-    private func saveLocalMedia(_ source: URL, item: MegaGalleryItem, post: Post, group: String?) async throws {
+    private func saveLocalMedia(_ source: URL, item: MegaGalleryItem, post: Post, group: String?, generation: StudioGenerationMetadata? = nil) async throws {
         guard !metadataFailed, !deleting.contains(item.id),
               verifying.insert(item.id).inserted else { throw APIError.invalidResponse }
         defer { verifying.remove(item.id) }
@@ -576,6 +584,7 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
             title: item.name, tags: post.tags, thumbnailRemoteURL: "",
             localMediaPath: destination.path, kind: .file, state: .complete,
             progress: 1, createdAt: .now)
+        record.generation = generation
         record.mediaType = item.kind
         record.fileSize = bytes
         record.pageURL = group == nil ? nil : post.pageUrl
@@ -814,6 +823,17 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
         if record.state == .cancelled {
             if record.kind == .file { try? FileManager.default.removeItem(at: location) }
             return
+        }
+        if record.kind == .file, record.mediaType == "video",
+           record.provider == "onlybops" || record.provider.lowercased() == "rule34",
+           let handle = try? FileHandle(forReadingFrom: location) {
+            let header = handle.readData(ofLength: 256)
+            try? handle.close()
+            if DownloadResponseValidator.invalidVideoPayload(header) {
+                try? FileManager.default.removeItem(at: location)
+                failedTransfer(key, reason: "The source did not return a video file.")
+                return
+            }
         }
         var verifiedLocation = location
         var verifiedKind = record.kind
@@ -1085,7 +1105,10 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
             }
             let dir = root.appendingPathComponent(Self.safeName(key))
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let ext = downloadTask.originalRequest?.url?.pathExtension ?? ""
+            let types = ["image/jpeg":"jpg", "image/png":"png", "image/webp":"webp",
+                         "image/gif":"gif", "image/heic":"heic", "image/avif":"avif",
+                         "video/mp4":"mp4", "video/quicktime":"mov", "video/webm":"webm"]
+            let ext = types[response?.mimeType?.lowercased() ?? ""] ?? downloadTask.originalRequest?.url?.pathExtension ?? ""
             let file = dir.appendingPathComponent("media-" + UUID().uuidString + "." + (ext.isEmpty ? "mp4" : ext))
             // The temporary file disappears after this callback: move before dispatching to MainActor.
             try FileManager.default.moveItem(at: location, to: file)

@@ -36,6 +36,11 @@ struct ImageStudioView: View {
     @State private var seed = UInt32.random(in: 1...UInt32.max)
     @State private var installedModels: [URL] = []
     @State private var selectedModel: URL?
+    @State private var lightning: LightningPreset?
+    @State private var xlImport = false
+    @State private var xlAdapterImport = false
+    @State private var xlWeights: [String: Double] = [:]
+    @State private var xlSource: String?
     @State private var selectedEngine: StudioGenerationEngine = .coreML
     @State private var animaReady = false
     @State private var drawThingsReady = false
@@ -64,6 +69,9 @@ struct ImageStudioView: View {
     @State private var catalogBusy = false
     @State private var downloadBusyID: Int?
     @State private var catalogKind: StudioCatalogKind = .lora
+    @State private var compatibleOnly = false
+    @State private var catalogError: String?
+    @State private var memoryFailure = false
     @State private var status: String?
     @State private var latestImage: URL?
     @State private var taxonomy: VisualTagTaxonomy?
@@ -91,8 +99,11 @@ struct ImageStudioView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         studioHero
                         if let latestImage { generatedImage(latestImage) }
-                        modelPanel
-                        libraryLauncher
+                        lightningPanel
+                        if lightning == nil {
+                            modelPanel
+                            libraryLauncher
+                        }
                         if !savedImages.isEmpty { galleryPanel }
                     }
                     .frame(maxWidth: 640)
@@ -224,7 +235,7 @@ struct ImageStudioView: View {
         GeometryReader { geometry in
             ZStack {
                 StudioAuroraBackground().ignoresSafeArea()
-                if let image = renderPreview ?? (busy ? latestImage : (renderPhase == .completed ? latestImage : nil)) {
+                if let image = renderPreview ?? (renderPhase == .completed ? latestImage : nil) {
                     StudioImageThumbnail(url: image, maxPixelDimension: 960, fill: true)
                         .frame(width: geometry.size.width, height: geometry.size.height)
                         .clipped()
@@ -242,10 +253,10 @@ struct ImageStudioView: View {
                 }
                 VStack(spacing: 0) {
                     HStack {
-                        Label("Creating", systemImage: "sparkles")
+                        Label(busy ? "Creating" : "Image Studio", systemImage: "sparkles")
                             .font(.subheadline.weight(.semibold))
                         Spacer()
-                        if !busy, let image = renderPreview ?? latestImage {
+                        if !busy, renderPhase == .completed || renderPhase == .enhancementFailed, let image = renderPreview ?? latestImage {
                             creationMenu(image)
                         }
                         Button {
@@ -335,6 +346,17 @@ struct ImageStudioView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(AppTheme.accent)
+                            if renderPhase == .failed && memoryFailure && (animaLongestEdge > 512 || highResolution) {
+                                Button {
+                                    highResolution = false
+                                    animaLongestEdge = 512
+                                    render()
+                                } label: {
+                                    Label("Retry at 512 px · no upscale", systemImage: "memorychip")
+                                        .frame(maxWidth: .infinity, minHeight: 44)
+                                }
+                                .buttonStyle(.bordered)
+                            }
                             if renderPhase == .failed, let status {
                                 Button {
                                     UIPasteboard.general.string = status
@@ -442,6 +464,79 @@ struct ImageStudioView: View {
         }
     }
 
+    @ViewBuilder private var lightningPanel: some View {
+#if canImport(_MediaGenerationKit) && canImport(ModelOp) && canImport(ModelZoo) && canImport(DataModels)
+        StudioPanel(title: "Generation mode", icon: "bolt.fill") {
+            Picker("Engine", selection: $lightning) {
+                Text("Anima / Core ML").tag(nil as LightningPreset?)
+                ForEach(LightningPreset.allCases, id: \.self) { preset in
+                    Text(preset.rawValue + " steps").tag(Optional(preset))
+                }
+            }
+            .onChange(of: lightning) { _, preset in
+                xlWeights = [:]
+                xlSource = preset.flatMap { UserDefaults.standard.string(forKey: $0.key) }
+            }
+            if let preset = lightning {
+                Text("Experimental · Euler A trailing · CFG 1 · \(preset.steps) steps")
+                    .font(.caption)
+                if let xlSource {
+                    Text(xlSource).lineLimit(2)
+                    Button("Remove converted model", role: .destructive) {
+                        perform("Removing…") {
+                            try await DrawThingsAnimaBridge.shared.removeXL(preset)
+                            self.xlSource = nil
+                            status = "Converted model removed."
+                        }
+                    }
+                    Button("Import matching LoRA") { xlAdapterImport = true }
+                    ForEach(downloadedAssets.filter { $0.lastPathComponent.hasPrefix("xl-" + preset.family + "-") }, id: \.self) { file in
+                        let name = file.lastPathComponent
+                        Text(String(name.dropFirst(41 + preset.family.count))).font(.caption)
+                        Slider(value: Binding(get: { xlWeights[name] ?? 0 }, set: { xlWeights[name] = $0 }), in: 0...2, step: 0.05)
+                        Text((xlWeights[name] ?? 0).formatted()).font(.caption.monospacedDigit())
+                    }
+                    Button("Seed \(seed) · Randomize") { seed = UInt32.random(in: 1...UInt32.max) }
+                    Picker("Aspect", selection: $aspect) {
+                        ForEach(StudioAspectRatio.allCases) { ratio in Text(ratio.label).tag(ratio) }
+                    }
+                    Picker("Long edge", selection: $animaLongestEdge) {
+                        ForEach([512, 768, 1024], id: \.self) { n in Text("\(n) px").tag(Double(n)) }
+                    }
+                } else {
+                    Text("Choose a merged \(preset.rawValue)-step .safetensors file with both CLIP encoders and VAE. Check the family and step count before importing. Allow 9 GB free.")
+                        .font(.caption)
+                    Button("Import Lightning checkpoint") { xlImport = true }
+                    if busy { ProgressView(value: drawThingsConversion) }
+                }
+            } else if selectedAnimaCheckpoint?.lastPathComponent != LocalImageStudio.turboFile {
+                Button("Install Anima Turbo 1.2 · 4.18 GB + helpers") { beginTurboSetup() }
+            }
+        }
+        .disabled(busy || transferStatus.isActive)
+        .fileImporter(isPresented: $xlImport, allowedContentTypes: [.item]) { result in
+            guard let preset = lightning, case .success(let file) = result else { return }
+            drawThingsConversion = 0
+            perform("Converting SDXL on device…") {
+                try await DrawThingsAnimaBridge.shared.installXL(file, preset: preset) { fraction in
+                    Task { @MainActor in drawThingsConversion = fraction }
+                }
+                xlSource = file.lastPathComponent
+                status = "Ready · " + preset.rawValue
+            }
+        }
+        .fileImporter(isPresented: $xlAdapterImport, allowedContentTypes: [.item]) { result in
+            guard let preset = lightning, case .success(let file) = result else { return }
+            perform("Checking LoRA…") {
+                let adapter = try await LocalImageStudio.shared.importXLAdapter(file, preset: preset)
+                downloadedAssets = await LocalImageStudio.shared.downloadedAssets()
+                xlWeights[adapter.lastPathComponent] = 1
+                status = "Enabled " + file.lastPathComponent
+            }
+        }
+#endif
+    }
+
     @ViewBuilder private var modelPanel: some View {
         if modernUI { modernModelPanel }
         else { legacyModelPanel }
@@ -454,7 +549,7 @@ struct ImageStudioView: View {
                                    detail: animaReady ? "Ready" : "Install") {
                     if animaReady { selectedEngine = .anima }
                     else if selectedAnimaCheckpoint != nil { beginAnimaDownload(useExistingCheckpoint: true) }
-                    else { beginCivitaiAnimaSetup() }
+                    else { beginTurboSetup() }
                 }
                 modernEngineButton("Core ML", symbol: "cpu", selected: selectedEngine == .coreML,
                                    detail: installedModels.isEmpty ? "Install" : "Ready") {
@@ -465,7 +560,7 @@ struct ImageStudioView: View {
             if selectedEngine == .anima {
                 HStack(spacing: 8) {
                     Circle().fill(animaReady ? .green : .orange).frame(width: 7, height: 7)
-                    Text(selectedAnimaCheckpoint == nil ? "Anima" : "Anima Turbo v1.1")
+                    Text(selectedAnimaCheckpoint?.lastPathComponent == LocalImageStudio.turboFile ? "Anima Turbo v1.2" : (selectedAnimaCheckpoint?.lastPathComponent ?? "Anima"))
                         .font(.caption.weight(.semibold))
                     Spacer(minLength: 4)
                     Button("Models & LoRAs") { catalogKind = .lora; showCatalog = true }
@@ -506,7 +601,7 @@ struct ImageStudioView: View {
                             }
                         }
                         .font(.caption.weight(.semibold))
-                        .disabled(busy || selectedAnimaCheckpoint?.lastPathComponent != "checkpoint-3263843.safetensors")
+                        .disabled(busy || selectedAnimaCheckpoint?.lastPathComponent != LocalImageStudio.turboFile)
                     }
                 }
                 .padding(11)
@@ -624,7 +719,7 @@ struct ImageStudioView: View {
                     Button {
                         if animaReady { selectedEngine = .anima; status = "Anima Metal engine selected." }
                         else if selectedAnimaCheckpoint != nil { beginAnimaDownload(useExistingCheckpoint: true) }
-                        else { beginCivitaiAnimaSetup() }
+                        else { beginTurboSetup() }
                     } label: {
                         engineChip("Anima · CivitAI", detail: animaReady ? "Ready · Private" : "Set up",
                                    icon: "sparkles.rectangle.stack", active: selectedEngine == .anima && animaReady)
@@ -639,7 +734,7 @@ struct ImageStudioView: View {
                 }
                 .buttonStyle(QuicktickPressStyle())
             }
-            Text("Set up Anima from civitai.red with its encoder and VAE. Large checkpoints need significant device RAM.")
+            Text("Set up Anima from CircleStone Labs with its encoder and VAE. Large checkpoints need significant device RAM.")
                 .font(.caption2).foregroundStyle(AppTheme.secondaryLabel)
             if selectedEngine == .anima {
                 HStack(spacing: 8) {
@@ -664,7 +759,7 @@ struct ImageStudioView: View {
 #if canImport(_MediaGenerationKit) && canImport(ModelOp) && canImport(ModelZoo) && canImport(DataModels)
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
-                        Label("Draw Things · Turbo v1.1", systemImage: "bolt.fill")
+                        Label("Draw Things · Turbo v1.2", systemImage: "bolt.fill")
                             .font(.caption.weight(.semibold))
                         Spacer()
                         if drawThingsReady {
@@ -686,14 +781,14 @@ struct ImageStudioView: View {
                                 status = "Draw Things is ready. Mirage remains available as fallback."
                             }
                         } label: {
-                            Label("Convert Turbo v1.1 for faster generation", systemImage: "arrow.triangle.2.circlepath")
+                            Label("Convert Turbo v1.2 for faster generation", systemImage: "arrow.triangle.2.circlepath")
                                 .font(.caption.weight(.semibold))
                         }
-                        .disabled(busy || selectedAnimaCheckpoint?.lastPathComponent != "checkpoint-3263843.safetensors")
+                        .disabled(busy || selectedAnimaCheckpoint?.lastPathComponent != LocalImageStudio.turboFile)
                         if busy && drawThingsConversion > 0 && drawThingsConversion < 1 {
                             ProgressView(value: drawThingsConversion)
                         }
-                        Text("Download the verified Turbo v1.1 checkpoint from Civitai setup first. Conversion needs ~7 GB free; Mirage keeps the original file.")
+                        Text("Download the verified Turbo v1.2 checkpoint from Anima setup first. Conversion needs ~7 GB free; Mirage keeps the original file.")
                             .font(.caption2).foregroundStyle(AppTheme.secondaryLabel)
                     } else {
                         Text(useDrawThings ? "Optimized engine active · Mirage fallback" : "Mirage active · optimized engine available")
@@ -912,6 +1007,9 @@ struct ImageStudioView: View {
                 Text("When enabled, the safety checker may return no image. You can choose to turn it off for your private, local renders.")
                     .font(.caption2).foregroundStyle(AppTheme.secondaryLabel)
             }
+            if selectedEngine == .anima && selectedAnimaCheckpoint?.lastPathComponent == LocalImageStudio.turboFile {
+                Text("Turbo 1.2 · 8 steps · CFG 1").font(.subheadline)
+            } else {
             HStack {
                 Text("Steps").font(.subheadline.weight(.semibold))
                 Spacer()
@@ -938,6 +1036,7 @@ struct ImageStudioView: View {
                             .buttonStyle(StudioOptionChipStyle(isSelected: guidance == scale))
                     }
                 }
+            }
             }
             HStack {
                 Label("Seed \(seed)", systemImage: "dice")
@@ -974,6 +1073,29 @@ struct ImageStudioView: View {
         .padding(16)
         .background(AppTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 26))
         .overlay(RoundedRectangle(cornerRadius: 26).stroke(AppTheme.border))
+    }
+
+    private var visibleCatalogModels: [CivitaiStudioModel] {
+        let models = catalogKind == .lora ? loras : checkpoints
+        return models.filter { $0.catalogVersion(compatibleOnly: compatibleOnly, engine: selectedEngine) != nil }
+    }
+
+    private var catalogCompatibilityFilter: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: $compatibleOnly) {
+                Label("Compatible with current model", systemImage: "checkmark.shield")
+                    .font(.subheadline.weight(.medium))
+            }
+            .tint(AppTheme.accent)
+            .disabled(catalogBusy)
+            Text(selectedEngine == .anima ? "Anima · matching LoRA versions only" : "Core ML does not support these LoRA files.")
+                .font(.caption).foregroundStyle(AppTheme.secondaryLabel)
+        }
+        .padding(12)
+        .background(AppTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 12))
+        .onChange(of: compatibleOnly) { _, _ in
+            if !searchQuery.isEmpty { searchCatalog() }
+        }
     }
 
     private var catalogSheet: some View {
@@ -1046,6 +1168,7 @@ struct ImageStudioView: View {
                     .padding(.leading, 15).padding(.trailing, 6).padding(.vertical, 5)
                     .background(AppTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 17))
                     .overlay(RoundedRectangle(cornerRadius: 17).stroke(AppTheme.border))
+                    if catalogKind == .lora { catalogCompatibilityFilter }
                     HStack(spacing: 10) {
                         Label("civitai.red", systemImage: "globe")
                             .font(.caption.weight(.medium))
@@ -1104,12 +1227,19 @@ struct ImageStudioView: View {
                         Text(catalogKind == .lora ? "LoRAs" : "Checkpoints")
                             .font(.headline)
                         Spacer()
-                        Text("\((catalogKind == .lora ? loras : checkpoints).count) results")
+                        Text("\(visibleCatalogModels.count) results")
                             .font(.caption).foregroundStyle(AppTheme.secondaryLabel)
                     }
-                    ForEach(catalogKind == .lora ? loras : checkpoints) { model in modelRow(model) }
-                    if !catalogBusy && (catalogKind == .lora ? loras : checkpoints).isEmpty {
-                        Label("Search a name or try a favorite above.", systemImage: "sparkle.magnifyingglass")
+                    if let catalogError {
+                        Text(catalogError).font(.caption).foregroundStyle(.orange)
+                    }
+                    ForEach(visibleCatalogModels) { model in
+                        if let version = model.catalogVersion(compatibleOnly: compatibleOnly, engine: selectedEngine) {
+                            modelRow(model, version: version)
+                        }
+                    }
+                    if !catalogBusy && visibleCatalogModels.isEmpty {
+                        Label(compatibleOnly && catalogKind == .lora ? "No compatible results. Try another search or turn off the filter." : "Search a name or try a favorite above.", systemImage: "sparkle.magnifyingglass")
                             .font(.subheadline).foregroundStyle(AppTheme.secondaryLabel)
                             .frame(maxWidth: .infinity, minHeight: 82)
                             .background(AppTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 18))
@@ -1152,50 +1282,40 @@ struct ImageStudioView: View {
         .buttonStyle(QuicktickPressStyle())
     }
 
-    private func modelRow(_ model: CivitaiStudioModel) -> some View {
-        HStack(spacing: 12) {
-            if modernUI {
-                Image(systemName: model.type == "LORA" ? "wand.and.stars" : "square.stack.3d.up.fill")
-                    .font(.title3).foregroundStyle(AppTheme.accent)
-                    .frame(width: 42, height: 42)
-                    .background(AppTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(model.name).font(.subheadline.weight(.medium)).lineLimit(2)
-                if modernUI {
-                    HStack(spacing: 5) {
-                        modelBadge(model.type == "LORA" ? "LoRA" : "Checkpoint")
-                        if let base = model.latest?.baseModel { modelBadge(base) }
-                        if let size = model.latest?.displaySize { modelBadge(size) }
-                    }
-                } else {
-                    Text([model.type, model.latest?.baseModel, model.latest?.displaySize].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(AppTheme.secondaryLabel)
+    private func modelRow(_ model: CivitaiStudioModel, version: CivitaiStudioModel.Version) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            StudioCatalogThumbnail(url: version.previewURL, symbol: model.type == "LORA" ? "wand.and.stars" : "square.stack.3d.up.fill")
+                .frame(width: 72, height: 94)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            VStack(alignment: .leading, spacing: 5) {
+                Text(model.name).font(.subheadline.weight(.semibold)).lineLimit(2)
+                Text([version.baseModel, version.displaySize].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(AppTheme.secondaryLabel).lineLimit(1)
+                if model.type == "LORA", selectedEngine == .anima, version.supportsAnima {
+                    Label("Compatible", systemImage: "checkmark.circle")
+                        .font(.caption2.weight(.semibold)).foregroundStyle(.green)
                 }
-                if let words = model.latest?.trainedWords, !words.isEmpty {
-                    Text(words.prefix(2).joined(separator: ", ")).font(.caption2).foregroundStyle(AppTheme.accent)
+                if let words = version.trainedWords, !words.isEmpty {
+                    Text(words.prefix(2).joined(separator: ", "))
+                        .font(.caption2).foregroundStyle(AppTheme.accent).lineLimit(2)
                 }
             }
-            Spacer(minLength: 6)
-            Button { beginAssetDownload(model) } label: {
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button { beginAssetDownload(model, version: version) } label: {
                 Group {
-                    if downloadBusyID == model.id {
-                        InfinityLoader(size: 30)
-                    } else {
-                        Image(systemName: "arrow.down.to.line.compact")
-                            .font(.system(size: 17, weight: .semibold))
-                    }
+                    if downloadBusyID == model.id { InfinityLoader(size: 26) }
+                    else { Image(systemName: "arrow.down.to.line").font(.system(size: 17, weight: .semibold)) }
                 }
-                    .frame(width: 42, height: 42)
-                    .background(AppTheme.accent.opacity(0.22), in: RoundedRectangle(cornerRadius: 13))
+                .frame(width: 44, height: 44)
+                .background(AppTheme.accent.opacity(0.22), in: RoundedRectangle(cornerRadius: 12))
             }
-                .buttonStyle(QuicktickPressStyle()).font(.title3)
-                .disabled(transferStatus.isActive || downloadBusyID != nil)
-                .accessibilityLabel("Download \(model.name)")
+            .buttonStyle(QuicktickPressStyle())
+            .disabled(transferStatus.isActive || downloadBusyID != nil)
+            .accessibilityLabel("Download \(model.name)")
         }
-        .padding(12)
-        .background(modernUI ? AppTheme.elevatedSurface : AppTheme.surface, in: RoundedRectangle(cornerRadius: modernUI ? 20 : 14))
-        .overlay(RoundedRectangle(cornerRadius: modernUI ? 20 : 14).stroke(AppTheme.border))
+        .padding(10)
+        .background(AppTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 15))
+        .overlay(RoundedRectangle(cornerRadius: 15).stroke(AppTheme.border))
     }
 
     private func modelBadge(_ value: String) -> some View {
@@ -1462,7 +1582,7 @@ struct ImageStudioView: View {
                     if selectedAnimaCheckpoint != nil {
                         beginAnimaDownload(useExistingCheckpoint: true)
                     } else {
-                        beginCivitaiAnimaSetup()
+                        beginTurboSetup()
                     }
                 }
                 .disabled(transferStatus.isActive)
@@ -1512,6 +1632,9 @@ struct ImageStudioView: View {
     private func searchCatalog() {
         guard !catalogBusy else { return }
         catalogBusy = true
+        catalogError = nil
+        let kind = catalogKind
+        let filterAnima = compatibleOnly && selectedEngine == .anima
         Task {
             defer { catalogBusy = false }
             do {
@@ -1519,14 +1642,12 @@ struct ImageStudioView: View {
                 let key = KeychainStore.get(account: "civitai-api-key")
                 let host = useRed ? "civitai.red" : "civitai.com"
                 let query = searchQuery
-                if catalogKind == .lora {
-                    checkpoints = []
-                    loras = try await catalog.search(query, type: "LORA", host: host, token: key)
+                if kind == .lora {
+                    loras = try await catalog.search(query, type: "LORA", host: host, token: key, animaOnly: filterAnima)
                 } else {
-                    loras = []
                     checkpoints = try await catalog.search(query, type: "Checkpoint", host: host, token: key)
                 }
-            } catch { status = "Catalog failed: \(error.localizedDescription)" }
+            } catch { catalogError = "Catalog failed: \(error.localizedDescription)" }
         }
     }
 
@@ -1538,7 +1659,7 @@ struct ImageStudioView: View {
         }
         let lovedPrompt = inspiration.prompt
         prompt = lovedPrompt
-        if selectedEngine == .anima && animaReady || selectedEngine == .coreML && selectedModel != nil {
+        if lightning != nil || selectedEngine == .anima && animaReady || selectedEngine == .coreML && selectedModel != nil {
             render(promptOverride: lovedPrompt)
         } else { status = "Your idea is ready. Download Anima or an Apple Core ML model to generate it." }
     }
@@ -1615,24 +1736,23 @@ struct ImageStudioView: View {
         }
     }
 
-    private func beginCivitaiAnimaSetup() {
+    private func beginTurboSetup() {
         guard !transferStatus.isActive, !busy else { return }
-        let identity = transferStatus.begin("Anima Turbo · civitai.red", estimatedBytes: 0)
+        let identity = transferStatus.begin("Anima Turbo 1.2 · CircleStone Labs", estimatedBytes: 0)
         let progress = transferStatus
-        status = "Finding Anima Turbo on civitai.red…"
+        status = "Preparing Anima Turbo 1.2…"
         downloadTask = Task {
             defer { progress.finish(identity); downloadTask = nil }
             do {
-                let token = KeychainStore.get(account: "civitai-api-key")
-                let version = try await CivitaiStudioCatalog().recommendedAnima(token: token)
-                status = "Downloading Anima Turbo v1.1…"
-                let checkpoint = try await LocalImageStudio.shared.downloadCivitaiAsset(
-                    version, type: "Checkpoint", host: "civitai.red", token: token,
+                status = "Downloading and verifying Anima Turbo v1.2…"
+                let checkpoint = try await LocalImageStudio.shared.downloadTurbo(
                     onProgress: { received, expected in
                         Task { @MainActor in progress.update(identity, received: received, expected: expected) }
                     })
                 try Task.checkCancellation()
                 selectedAnimaCheckpoint = checkpoint
+                stepCount = 8
+                guidance = 1
                 savedAnimaCheckpointName = checkpoint.lastPathComponent
                 downloadedAssets = await LocalImageStudio.shared.downloadedAssets()
                 status = "Downloading Anima text encoder and VAE…"
@@ -1714,8 +1834,8 @@ struct ImageStudioView: View {
         }
     }
 
-    private func beginAssetDownload(_ model: CivitaiStudioModel) {
-        guard let version = model.latest, !transferStatus.isActive else { return }
+    private func beginAssetDownload(_ model: CivitaiStudioModel, version: CivitaiStudioModel.Version) {
+        guard !transferStatus.isActive else { return }
         let identity = transferStatus.begin(model.name, estimatedBytes: 0)
         let progress = transferStatus
         downloadBusyID = model.id
@@ -1734,7 +1854,7 @@ struct ImageStudioView: View {
                 if model.type == "LORA", let triggers = version.trainedWords, !triggers.isEmpty {
                     loRATriggerWords[file.lastPathComponent] = triggers.prefix(3).joined(separator: ", ")
                 }
-                if model.type == "LORA", selectedLoRAStrengths.count < 4 {
+                if model.type == "LORA", selectedEngine == .anima, version.supportsAnima, selectedLoRAStrengths.count < 4 {
                     selectedLoRAStrengths[file.lastPathComponent] = 1.0
                 }
                 if model.type == "Checkpoint" && model.name.localizedCaseInsensitiveContains("Anima") {
@@ -1762,11 +1882,13 @@ struct ImageStudioView: View {
     private func render(promptOverride: String? = nil) {
         promptFocused = false
         guard !busy else { return }
-        if selectedEngine == .coreML && selectedModel == nil {
+        let xl = lightning
+        if xl != nil && xlSource == nil { status = "Import a Lightning checkpoint first."; return }
+        if xl == nil && selectedEngine == .coreML && selectedModel == nil {
             status = "Download the Apple Core ML model, or select Anima Metal."
             return
         }
-        if selectedEngine == .anima && !animaReady {
+        if xl == nil && selectedEngine == .anima && !animaReady {
             status = "Download the Anima Q4 bundle (diffusion weights, Qwen3 and VAE) first."
             return
         }
@@ -1774,18 +1896,19 @@ struct ImageStudioView: View {
             status = "Describe your idea in the prompt, or use your favorites for inspiration."
             return
         }
-        guard !highResolution || animeUpscalerReady else {
+        guard xl != nil || !highResolution || animeUpscalerReady else {
             status = "Download Real-ESRGAN X4+ Anime before selecting 4× resolution."
             return
         }
-        let basePrompt = promptOverride ?? prompt, inputNegative = negativePrompt
-        let activeTriggers: [String] = selectedEngine == .anima ? downloadedAssets.compactMap { file -> String? in
-            guard selectedLoRAStrengths[file.lastPathComponent] != nil else { return nil }
+        let basePrompt = promptOverride ?? prompt, inputNegative = xl == nil ? negativePrompt : ""
+        let activeTriggers: [String] = xl == nil && selectedEngine == .anima ? downloadedAssets.compactMap { file -> String? in
+            guard let strength = selectedLoRAStrengths[file.lastPathComponent], strength > 0 else { return nil }
             return loRATriggerWords[file.lastPathComponent]
         } : []
         let inputPrompt = StudioLoRATriggers.applying(activeTriggers, to: basePrompt)
         busy = true
         renderPhase = .rendering
+        memoryFailure = false
         renderPreview = nil
         renderSequence = UUID()
         activeRenderPrompt = inputPrompt
@@ -1794,16 +1917,25 @@ struct ImageStudioView: View {
         renderStatus.fraction = 0
         renderProgressHasExactSteps = false
         withAnimation(.easeInOut(duration: 0.3)) { showGenerationFocus = true }
-        let steps = Int(stepCount), scale = Float(guidance), inputSeed = seed
-        let selectedAspect = aspect, selectedScheduler = scheduler, shouldUpscale = highResolution
+        let turbo = xl == nil && selectedEngine == .anima && selectedAnimaCheckpoint?.lastPathComponent == LocalImageStudio.turboFile
+        let steps = xl?.steps ?? (turbo ? 8 : Int(stepCount))
+        let scale: Float = xl != nil || turbo ? 1 : Float(guidance)
+        let inputSeed = seed
+        let selectedAspect = aspect, selectedScheduler = scheduler, shouldUpscale = xl == nil && highResolution
         let useSafetyCheck = coreMLSafetyCheck
         let longestEdge = Int(animaLongestEdge)
         let engineChoice = selectedEngine, coreMLModel = selectedModel
         let existingAnimaFile = selectedAnimaCheckpoint
+        let weights = xl != nil ? xlWeights : (engineChoice == .anima ? selectedLoRAStrengths : [:])
         let enabledLoRAs: [StudioLoRA] = downloadedAssets.compactMap { file in
-            guard let strength = selectedLoRAStrengths[file.lastPathComponent] else { return nil }
+            guard let strength = weights[file.lastPathComponent], strength > 0 else { return nil }
             return StudioLoRA(file: file, strength: Float(strength))
         }
+        guard enabledLoRAs.count <= 4 else { busy = false; showGenerationFocus = false; status = "Enable at most four LoRAs."; return }
+        let modelLabel: String
+        if let xl { modelLabel = xl.rawValue + " · " + (xlSource ?? "") }
+        else if engineChoice == .anima { modelLabel = existingAnimaFile?.lastPathComponent ?? "Anima Q4" }
+        else { modelLabel = coreMLModel?.deletingLastPathComponent().lastPathComponent ?? "Core ML" }
         let progress = renderStatus
         let progressLimiter = StudioProgressLimiter()
         renderTask = Task {
@@ -1839,7 +1971,11 @@ struct ImageStudioView: View {
                     }
                 }
                 let result: StudioRenderOutput
-                if engineChoice == .anima {
+                if let xl {
+                    result = try await LocalImageStudio.shared.generateLightning(xl, prompt: inputPrompt,
+                        seed: inputSeed, aspect: selectedAspect, edge: longestEdge, upscale: shouldUpscale,
+                        loras: enabledLoRAs, progress: callback, preview: previewCallback)
+                } else if engineChoice == .anima {
                     result = try await LocalImageStudio.shared.generateAnima(
                         prompt: inputPrompt, negative: inputNegative, steps: steps,
                         guidance: scale, seed: inputSeed, aspect: selectedAspect,
@@ -1860,7 +1996,9 @@ struct ImageStudioView: View {
                 let metadata = StudioGenerationMetadata(
                     prompt: inputPrompt, negativePrompt: inputNegative, steps: steps,
                     guidance: Double(scale), seed: inputSeed, aspect: selectedAspect.rawValue,
-                    longestEdge: longestEdge)
+                    longestEdge: longestEdge, model: modelLabel,
+                    adapters: Dictionary(uniqueKeysWithValues: enabledLoRAs.map { ($0.file.lastPathComponent, $0.strength) }),
+                    sampler: xl != nil ? "Euler A trailing" : (engineChoice == .coreML ? String(describing: selectedScheduler) : (useDrawThings ? "Euler A substep" : "Mirage")))
                 try? await LocalImageStudio.shared.saveGenerationMetadata(metadata, for: result.url)
                 savedPromptMetadata[result.url.lastPathComponent] = metadata
                 // The gallery already knows about its new file. Scanning and
@@ -1876,11 +2014,14 @@ struct ImageStudioView: View {
                     renderPhase = .completed
                     status = result.enhanced ? "Created and enhanced 4× entirely on this device." : "Created entirely on this device."
                 }
+                do { try await store.downloads.importLocalMedia(result.url, generation: metadata) }
+                catch { status = "Saved in Studio. Downloads import failed: " + error.localizedDescription }
             } catch is CancellationError {
                 renderPhase = .cancelled
                 status = "Render cancelled."
             } catch {
                 renderPhase = .failed
+                if let studioError = error as? StudioError, case .insufficientMemory = studioError { memoryFailure = true }
                 status = "Render failed: \(error.localizedDescription)"
             }
         }
@@ -1944,6 +2085,35 @@ private struct StudioCompactChipStyle: ButtonStyle {
 
 /// Decode small previews only when the gallery row is first displayed. In
 /// particular, a download progress update must never re-decode 18 full PNGs.
+private struct StudioCatalogThumbnail: View {
+    let url: URL?
+    let symbol: String
+    @State private var image: CGImage?
+
+    var body: some View {
+        ZStack {
+            AppTheme.accent.opacity(0.12)
+            if let image {
+                Image(decorative: image, scale: 1).resizable().scaledToFill()
+            } else {
+                Image(systemName: symbol).font(.title2).foregroundStyle(AppTheme.accent)
+            }
+        }
+        .clipped()
+        .task(id: url) {
+            image = nil
+            guard let url else { return }
+            do {
+                let decoded = try await MediaImagePipeline.shared.image(raw: url.absoluteString, pixels: 256)
+                try Task.checkCancellation()
+                image = decoded.image
+            } catch { }
+        }
+        .onDisappear { image = nil }
+        .accessibilityHidden(true)
+    }
+}
+
 private struct StudioImageThumbnail: View {
     let url: URL
     let maxPixelDimension: Int

@@ -1837,6 +1837,13 @@ extension NativeProviderAPI {
             let isHLS = direct.path.hasPrefix("/hls/") || direct.pathExtension.lowercased() == "m3u8"
             return ResolvedMedia(mediaUrl: direct.absoluteString, type: isHLS ? "hls" : "video")
         }
+        if post.provider == "onlybops", let direct, direct.scheme == "https",
+           direct.host == "onlybops.xyz", direct.user == nil, direct.password == nil,
+           direct.path != "/", !direct.path.hasSuffix(".html"),
+           post.type == "video" || post.type == "image" {
+            return ResolvedMedia(mediaUrl: direct.absoluteString,
+                                 type: direct.pathExtension.lowercased() == "m3u8" ? "hls" : post.type)
+        }
         // Hanime catalog posters are JPEG/WebP images, not downloadable videos.
         // Never let the generic direct-file shortcut accept those thumbnails:
         // resolve the first-party HLS handshake for the original post instead.

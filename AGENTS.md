@@ -1,6 +1,6 @@
 # AGENTS.md — QuickTick / STEAMNX2
 
-**Build 84 — OnlyBops in Home. CI and device checks pending.**
+**Build 90 — Studio Lightning imports, Anima Turbo 1.2 and Generated downloads.**
 
 **Living engineering handoff.** Read this file before touching the repository. The actual remote source, checked-out commit, and GitHub Actions records override any stale status below. This file must change alongside every feature/fix and whenever new build or regression evidence is discovered.
 
@@ -22,13 +22,20 @@ The user's priorities are native playback, fast first paint, responsive scrollin
 
 ## 2. Start here — active development
 
+Build 90 targets PR #51 on feat/quicktick-build85-local-onlybops. Build 89 source 42d4456, #969 / 51956946406 job 160641311634 observed archiving for iPhone, artifact and attempt number unverified. See latest entry below.
+
+Build 86 on PR #51 supersedes the historical table below. Parent d2eb4fa, run 51788514302 observed in progress. See latest entry.
+
 <!-- BEGIN LIVE STATUS -->
 **Snapshot: 25 December 2026 (Europe/Berlin), checked against GitHub.**
+
+Build 87 source `bd938d0b1879cb45dd7953342b39112c283a49c0` on PR #51, [workflow #967 / 51815083870 attempt 1](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51815083870), [job 160188795037](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51815083870/job/160188795037): archive, package and IPA upload passed (26–28); step 29 simulator compilation in progress at inspection. [Unsigned IPA 17861703215](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51815083870/artifacts/17861703215) listed, unexpired. No test or device pass verified. Build 87 later completed with failure at step 29 (Compile native app and simulator tests); compiler diagnostic not yet retrieved. Build 88 is based on this exact head.
 
 | Item | Current value |
 |---|---|
 | Repo | [Robertloggiar34yyeeez/Dxzcc](https://github.com/Robertloggiar34yyeeez/Dxzcc) |
-| Active branch | fix/quicktick-build84-native-home stacked on #49 at 33a7ee4f58c11224d2850b75cf6a49438bfe20e0 |
+| Active branch | feat/quicktick-build85-local-onlybops stacked on #50 at 85c7ec793ee280ae28924b1470269cb6aa4b734d |
+| Build 84 CI | [#964](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51788140690), attempt unknown, resolving packages at step 24, no artifacts yet. |
 | Build 83 CI | #963 / 51782066232, attempt unknown, IPA uploaded, step 29 compiling simulator tests. |
 | Build 82 CI | #962 / 51780997723, step 24 resolving packages, attempt unknown, no artifacts at inspection. |
 | Build 82 branch | `feat/quicktick-build82-onlybops` stacked on #47 at dba4ff9156f4e19ae9c519550129c15f589bca28 |
@@ -212,3 +219,31 @@ Erome search scans up to 24 album links in batches of three, recognizes lazy vid
 
 ### Build 84
 HomeFeedView switches to a native OnlyBops catalog in place. Home's underlying provider remains selected for return. No shared likes, downloads or recommendation integration yet. Test pagination merging in NativeProviderAPITests and verify rapid swipes, creator changes, long names, dock clearance and playback on iPhone/iPad. No local Xcode or live playback verification.
+
+### Build 85
+HomeFeedView maps catalog entries to QuickTick Posts, uses local favorites and DownloadManager, and ranks unseen candidates by OnlyBops creator and format likes on catalog load. NativeProviderAPI accepts same-site HTTPS media routes without file extensions. Added synthetic ranking and identity tests. Check persistence, Downloads playback, preview handling and compact layouts on device. No OnlyBops engagement API. Provider enum filters remain separate.
+
+## Build 86 · 25 December 2026
+
+RootView reserves actual dock height on nonimmersive screens. DownloadsFeedView uses a bottom selection bar, numbered rows and deletion summary. HomeFeedView uses compact Rule34 topics, a reduced-motion aware loader and shared creator search field. Post persists preview status. DownloadManager resolves OnlyBops previews against the exact full catalog item, checks video payloads and uses MIME extensions. Static source and version checks only. Verify small phone, mini player, selection and offline files, live Rule34 connectivity and creator lookup on device. App source f6e317fbb88fbe5e1663d270284aa3e967586120. [iOS run 51798740641](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51798740641) pending at last check. No verified IPA yet.
+
+## Build 87 · 25 December 2026
+
+Build 86 source f6e317f, [job](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51798740641/job/160137472818) produced an unsigned IPA but steps 31 and 33 failed. Job log retrieval failed. Diagnose both simulator gates before release.
+
+HomeFeedView uses themed tabs, a stationary action bar above the dock, cached thumbnails, a shorter swipe delay, looping video and local OnlyBops tag ranking with creator and format fallback. NativeSearchBar updates niche search. ImmersiveFeedView reserves retry and action space. SupportingViews plays muted video on revealed Wrapped pages. Added synthetic tag coverage in NativeProviderAPITests. Static checks only. Verify Swift 6 compilation, live tag availability, swipe frame timing, compact and landscape layouts, Wrapped transitions and both simulator gates in CI/on device.
+
+## Build 88 · 25 December 2026
+
+HomeFeedView restores the exact pre-Build-86 suggested-theme row rendering via the existing HomeArtworkChip: 182 × 210 pt cards, artwork, gradient, rounded corners and selection border, with the original placeholder for missing artwork. Existing topic data, filtering, ranking, See more and image caching are unchanged. Static comparison confirms the restored row matches the historical d2eb4fa implementation and the card component is unchanged; version fields agree at 88. No local Swift/Xcode available. Verify artwork availability, selected state, horizontal scrolling, missing-art fallback, and small-device rendering in CI/on device. App source `23f606516bd2ce46774dbac7958d60fd7c520752`. [Workflow #968 / 51821523284 attempt 1](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51821523284), [job 160209352559](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51821523284/job/160209352559), running: checkout and Xcode selection passed (steps 1–3), runner verification (4) in progress, no artifact yet. Verify the step 29 regression before release.
+
+
+## Build 89 · 26 December 2026
+
+Parent app source 23f6065, run #968 completed with failure first at simulator compilation step 29. Build 89 uses the actual PR #51 head aaa640f. ImageStudioView adds compact lazy catalog previews (only explicitly general-rated image metadata), model-family filtering at version level, matching-version download, catalog errors and improved render failure controls. LocalImageStudio makes the estimated peak advisory, retains a weight-loading floor and measured post-load allocation guard; optional post-render upscaling no longer increases inference preflight. DrawThings bridge converts LoRAs before creating the inference pipeline. Zero-strength LoRAs are omitted. Tests cover catalog version selection and near-estimate memory preflight. No Swift/Xcode available locally; CI and real-device peak memory, latency, preview metadata and catalog verification pending. Do not claim 6 GB model fits every device.
+
+Build 89 app source `42d4456b2f7c3bf23c8f61ed4533ac6c98d372e1`; [workflow #969 / 51956946406](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51956946406) observed queued on 26 Dec 2026. No new artifact or test result verified.
+
+Build 90 on PR #51 follows 44c28f9. Prior workflow #969 observed in progress. Direct CircleStone Labs HF checkpoint with streamed SHA256 verification, separate v12 conversion cache. Existing installs can upgrade explicitly. Lightning requires user-imported merged SDXL safetensors with both encoders and VAE. Select the exact family and distillation step count. SDXL tensor checks cannot prove training lineage. Family scoped adapters, Euler A trailing, CFG 1. Generated images use local Downloads and retain Codable settings independently of Studio. Test import/export/delete and preset identities in PersistenceTests. No local Xcode. Verify CI, conversion RAM, cancellation, both iPhone layouts and actual renders before release.
+
+Build 90 source 11f52ddbe07fbdf40c48f70cc610c2e91237857b, [workflow #970](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51961022961), job 160654239197 in progress on 26 Dec 2026. All ten pushed files verified by readback. Build 89 job ended cancelled. Check #970 compilation, tests and IPA before installation. Device validation pending.
