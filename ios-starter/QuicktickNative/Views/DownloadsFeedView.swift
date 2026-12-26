@@ -269,7 +269,7 @@ private struct DownloadContent: View {
     private var filteredRecords: [DownloadRecord] {
         var records = downloadOrder.ordered(catalogRecords)
         if let selectedProviderID {
-            records = records.filter { CollectionProviderOrder.key($0.provider) == selectedProviderID }
+            records = records.filter { selectedProviderID == "__generated" ? $0.generation != nil : CollectionProviderOrder.key($0.provider) == selectedProviderID }
         }
         if sortBySizeDescending {
             records = DownloadSizeOrder.largestFirst(records)
@@ -407,6 +407,10 @@ private struct DownloadContent: View {
                                 selectedProviderID = nil
                                 immersivePostID = nil
                             }
+                            Button("Generated", systemImage: selectedProviderID == "__generated" ? "checkmark" : "sparkles") {
+                                selectedProviderID = "__generated"
+                                immersivePostID = nil
+                            }
                             ForEach(availableProviders, id: \.self) { id in
                                 Button(CollectionProviderOrder.name(id),
                                        systemImage: selectedProviderID == id ? "checkmark" : "square.grid.2x2") {
@@ -415,7 +419,7 @@ private struct DownloadContent: View {
                                 }
                             }
                         } label: {
-                            Label(selectedProviderID.map(CollectionProviderOrder.name) ?? "All providers",
+                            Label(selectedProviderID == "__generated" ? "Generated" : selectedProviderID.map(CollectionProviderOrder.name) ?? "All providers",
                                   systemImage: "line.3.horizontal.decrease")
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 12).padding(.vertical, 9)

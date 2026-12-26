@@ -1,6 +1,6 @@
 # AGENTS.md — QuickTick / STEAMNX2
 
-**Build 89 — Image Studio catalog and adaptive memory preflight.**
+**Build 90 — Studio Lightning imports, Anima Turbo 1.2 and Generated downloads.**
 
 **Living engineering handoff.** Read this file before touching the repository. The actual remote source, checked-out commit, and GitHub Actions records override any stale status below. This file must change alongside every feature/fix and whenever new build or regression evidence is discovered.
 
@@ -21,6 +21,8 @@ The user's priorities are native playback, fast first paint, responsive scrollin
 
 
 ## 2. Start here — active development
+
+Build 90 targets PR #51 on feat/quicktick-build85-local-onlybops. Build 89 source 42d4456, #969 / 51956946406 job 160641311634 observed archiving for iPhone, artifact and attempt number unverified. See latest entry below.
 
 Build 86 on PR #51 supersedes the historical table below. Parent d2eb4fa, run 51788514302 observed in progress. See latest entry.
 
@@ -241,3 +243,5 @@ HomeFeedView restores the exact pre-Build-86 suggested-theme row rendering via t
 Parent app source 23f6065, run #968 completed with failure first at simulator compilation step 29. Build 89 uses the actual PR #51 head aaa640f. ImageStudioView adds compact lazy catalog previews (only explicitly general-rated image metadata), model-family filtering at version level, matching-version download, catalog errors and improved render failure controls. LocalImageStudio makes the estimated peak advisory, retains a weight-loading floor and measured post-load allocation guard; optional post-render upscaling no longer increases inference preflight. DrawThings bridge converts LoRAs before creating the inference pipeline. Zero-strength LoRAs are omitted. Tests cover catalog version selection and near-estimate memory preflight. No Swift/Xcode available locally; CI and real-device peak memory, latency, preview metadata and catalog verification pending. Do not claim 6 GB model fits every device.
 
 Build 89 app source `42d4456b2f7c3bf23c8f61ed4533ac6c98d372e1`; [workflow #969 / 51956946406](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51956946406) observed queued on 26 Dec 2026. No new artifact or test result verified.
+
+Build 90 on PR #51 follows 44c28f9. Prior workflow #969 observed in progress. Direct CircleStone Labs HF checkpoint with streamed SHA256 verification, separate v12 conversion cache. Existing installs can upgrade explicitly. Lightning requires user-imported merged SDXL safetensors with both encoders and VAE. Select the exact family and distillation step count. SDXL tensor checks cannot prove training lineage. Family scoped adapters, Euler A trailing, CFG 1. Generated images use local Downloads and retain Codable settings independently of Studio. Test import/export/delete and preset identities in PersistenceTests. No local Xcode. Verify CI, conversion RAM, cancellation, both iPhone layouts and actual renders before release.

@@ -7,6 +7,7 @@ import ZIPFoundation
 import StableDiffusion
 import Mirage
 import Darwin
+import CryptoKit
 
 /// Core ML can save model swap time by keeping its resources resident, but
 /// that costs a substantial amount of memory. Opt into the faster route only
@@ -414,23 +415,6 @@ struct CivitaiStudioModel: Decodable, Identifiable, Sendable {
 /// Metadata discovery and opt-in downloads only. No CivitAI inference API is
 /// used and the bearer key is never encoded into URLs or app state JSON.
 actor CivitaiStudioCatalog {
-    /// Official CircleStone Labs Anima listing, pinned to Turbo v1.1.
-    /// Never choose a community upload merely because its name contains Anima.
-    func recommendedAnima(token: String? = nil) async throws -> CivitaiStudioModel.Version {
-        var request = URLRequest(url: URL(string: "https://civitai.red/api/v1/models/2458426")!)
-        request.timeoutInterval = 25
-        if let token, !token.isEmpty { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let response = response as? HTTPURLResponse, response.statusCode == 200,
-              data.count < 2_000_000 else { throw StudioError.invalidResponse }
-        let model = try JSONDecoder().decode(CivitaiStudioModel.self, from: data)
-        guard model.id == 2_458_426, model.name == "Anima",
-              let version = model.modelVersions.first(where: {
-                  $0.id == 3_263_843 && $0.name == "turbo-v1.1"
-              }) else { throw StudioError.unavailableModel }
-        return version
-    }
-
     func search(_ query: String, type: String, host: String, token: String? = nil, animaOnly: Bool = false) async throws -> [CivitaiStudioModel] {
         guard ["Checkpoint", "LORA"].contains(type), query.count <= 80,
               ["civitai.com", "civitai.red"].contains(host) else { return [] }
@@ -453,7 +437,7 @@ actor CivitaiStudioCatalog {
 
 /// All downloads and generated images stay in Application Support. The large
 /// reference archive is fetched only on request, never during feed scrolling.
-struct StudioGenerationMetadata: Codable, Sendable {
+struct StudioGenerationMetadata: Codable, Hashable, Sendable {
     let prompt: String
     let negativePrompt: String
     let steps: Int
@@ -461,6 +445,18 @@ struct StudioGenerationMetadata: Codable, Sendable {
     let seed: UInt32
     let aspect: String
     let longestEdge: Int
+    var model: String? = nil
+    var adapters: [String: Float]? = nil
+    var sampler: String? = nil
+}
+
+enum LightningPreset: String, CaseIterable, Sendable {
+    case pony4 = "Pony XL Lightning · 4"
+    case pony8 = "Pony XL Lightning · 8"
+    case illustrious = "Illustrious XL Lightning · 8"
+    var steps: Int { self == .pony4 ? 4 : 8 }
+    var family: String { self == .illustrious ? "illustrious" : "pony" }
+    var key: String { "quicktick_xl_\(family)_\(steps)" }
 }
 
 actor LocalImageStudio {
@@ -564,6 +560,26 @@ actor LocalImageStudio {
             completed += component.bytes
             onProgress(completed, totalBytes)
         }
+    }
+
+    func generateLightning(_ preset: LightningPreset, prompt: String, seed: UInt32,
+                           aspect: StudioAspectRatio, edge: Int, upscale: Bool, loras: [StudioLoRA],
+                           progress: @escaping @Sendable (Int, Int) -> Void,
+                           preview: @escaping @Sendable (URL) -> Void) async throws -> StudioRenderOutput {
+#if canImport(_MediaGenerationKit) && canImport(ModelOp) && canImport(ModelZoo) && canImport(DataModels)
+        guard !renderInProgress else { throw StudioError.renderBusy }
+        renderInProgress = true
+        defer { renderInProgress = false }
+        let (w, h) = aspect.nativePixelDimensions(longestEdge: edge)
+        let image = try await DrawThingsAnimaBridge.shared.generate(prompt: prompt, negative: "",
+            steps: preset.steps, guidance: 1, seed: seed, width: w, height: h,
+            checkpoint: nil, loras: loras, lightning: preset, onProgress: progress)
+        defer { try? FileManager.default.removeItem(at: image) }
+        try Task.checkCancellation()
+        return try finishEncodedImage(image, upscale: upscale, onPreview: preview)
+#else
+        throw StudioError.unavailableModel
+#endif
     }
 
     func generateAnima(prompt: String, negative: String, steps: Int, guidance: Float, seed: UInt32,
@@ -757,6 +773,30 @@ actor LocalImageStudio {
         return URL(fileURLWithPath: destination.path + relativePath, isDirectory: true)
     }
 
+    static let turboFile = "checkpoint-anima-turbo-v1.2.safetensors"
+
+    func downloadTurbo(onProgress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> URL {
+        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+        let target = assets.appendingPathComponent(Self.turboFile)
+        // Only the verified, atomically moved file ever receives this name.
+        if FileManager.default.fileExists(atPath: target.path) { return target }
+        let url = URL(string: "https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/diffusion_models/anima-turbo-v1.2.safetensors")!
+        let (temp, response) = try await fetchDownload(URLRequest(url: url), onProgress: onProgress)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        guard response.statusCode == 200 else { throw StudioError.invalidResponse }
+        let handle = try FileHandle(forReadingFrom: temp)
+        defer { try? handle.close() }
+        var hash = SHA256()
+        while let chunk = try handle.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+            try Task.checkCancellation()
+            hash.update(data: chunk)
+        }
+        guard hash.finalize().map({ String(format: "%02x", $0) }).joined() ==
+            "61399914175858db09b03f329a93193277a8e682077695b5ee006c12fb22be21" else { throw StudioError.invalidFile }
+        try FileManager.default.moveItem(at: temp, to: target)
+        return target
+    }
+
     func downloadCivitaiAsset(_ version: CivitaiStudioModel.Version, type: String, host: String, token: String?,
                               onProgress: @escaping @Sendable (Int64, Int64) -> Void = { _, _ in }) async throws -> URL {
         guard ["Checkpoint", "LORA"].contains(type), version.id > 0,
@@ -795,6 +835,35 @@ actor LocalImageStudio {
             try FileManager.default.moveItem(at: temp, to: result)
         }
         return result
+    }
+
+    func importXLAdapter(_ url: URL, preset: LightningPreset) async throws -> URL {
+#if canImport(_MediaGenerationKit) && canImport(ModelOp) && canImport(ModelZoo) && canImport(DataModels)
+        let staged = try importCivitaiAsset(url, type: "lora")
+        defer { try? FileManager.default.removeItem(at: staged) }
+        let handle = try FileHandle(forReadingFrom: staged)
+        defer { try? handle.close() }
+        guard let bytes = try handle.read(upToCount: 8), bytes.count == 8 else { throw StudioError.invalidFile }
+        let length = bytes.withUnsafeBytes { UInt64(littleEndian: $0.loadUnaligned(as: UInt64.self)) }
+        guard length > 0, length <= 16_777_216,
+              let data = try handle.read(upToCount: Int(length)),
+              let header = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { throw StudioError.invalidFile }
+        let fields = header["__metadata__"] as? [String: Any] ?? [:]
+        let identity = (["ss_sd_model_name", "ss_base_model_version", "modelspec.title", "modelspec.architecture"]
+            .compactMap { fields[$0] as? String } + [url.lastPathComponent]).joined(separator: " ").lowercased()
+        guard !identity.contains(preset.family == "pony" ? "illustrious" : "pony") else {
+            throw DrawThingsAnimaBridge.Error.incompatibleLoRA
+        }
+        let name = "xl-" + preset.family + "-" + UUID().uuidString + "-" + String(url.deletingPathExtension().lastPathComponent.prefix(28)) + ".safetensors"
+        let target = assets.appendingPathComponent(name)
+        try FileManager.default.moveItem(at: staged, to: target)
+        do { try await DrawThingsAnimaBridge.shared.validateXLAdapter(target) }
+        catch { try? FileManager.default.removeItem(at: target); throw error }
+        return target
+#else
+        throw StudioError.unavailableModel
+#endif
     }
 
     func importCivitaiAsset(_ pickedURL: URL, type: String) throws -> URL {

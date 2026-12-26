@@ -2,6 +2,31 @@ import XCTest
 @testable import QuicktickNative
 
 final class PersistenceTests: XCTestCase {
+    @MainActor func testGeneratedDownloadKeepsMetadataAndIndependentLifetime() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: dir); try? FileManager.default.removeItem(at: source) }
+        let manager = DownloadManager(resolver: MediaResolver(api: QuicktickAPIClient()), directory: dir)
+        let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        try png.write(to: source)
+        let info = StudioGenerationMetadata(prompt: "lake", negativePrompt: "", steps: 4,
+            guidance: 1, seed: 42, aspect: "square", longestEdge: 512,
+            model: LightningPreset.pony4.rawValue, adapters: ["style": 0.6])
+        try await manager.importLocalMedia(source, generation: info)
+        let record = try XCTUnwrap(manager.records.first)
+        let encoded = try JSONEncoder().encode(record)
+        XCTAssertEqual(try JSONDecoder().decode(DownloadRecord.self, from: encoded).generation, info)
+        XCTAssertEqual(record.offlinePost?.type, "image")
+        let exported = try XCTUnwrap(record.exportURL)
+        XCTAssertEqual(try Data(contentsOf: exported), png)
+        manager.delete(record)
+        XCTAssertTrue(manager.records.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: source), png)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: exported.path))
+        XCTAssertEqual(LightningPreset.allCases.map(\.steps), [4, 8, 8])
+        XCTAssertEqual(Set(LightningPreset.allCases.map(\.key)).count, 3)
+    }
+
     @MainActor func testImportAcceptsRealLocalVideoAndRejectsRenamedInvalidFile() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let fake = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")

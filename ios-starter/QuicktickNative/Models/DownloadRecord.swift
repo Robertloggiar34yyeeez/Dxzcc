@@ -31,6 +31,7 @@ struct DownloadRecord: Codable, Identifiable, Hashable, Sendable {
     var pageURL: String?
     /// Association with the originating post, without the cloud share link/key.
     var linkedPostKey: String?
+    var generation: StudioGenerationMetadata?
     /// Only set after a successful HLS task and explicit offline-cache validation.
     var offlineHLSVerified: Bool?
     var offlineHLSValidationVersion: Int?
