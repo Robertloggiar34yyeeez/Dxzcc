@@ -52,6 +52,12 @@ enum StudioAnimaMemoryBudget {
             + (upscale ? 300_000_000 : 0)
     }
 
+    // File size plus a small allocation margin is an early floor, not the
+    // predicted generation peak. Measure real headroom after loading.
+    static func minimumBeforeLoad(diffusionBytes: Int64, auxiliaryBytes: Int64) -> Int64 {
+        max(0, diffusionBytes) + max(0, auxiliaryBytes) + 250_000_000
+    }
+
     static func check(available: Int64, required: Int64) throws {
         guard available == 0 || available >= required else {
             throw StudioError.insufficientMemory(required: required, available: available)
@@ -361,6 +367,33 @@ struct CivitaiStudioModel: Decodable, Identifiable, Sendable {
         let downloadUrl: URL?
         let trainedWords: [String]?
         let files: [ModelFile]?
+        let images: [PreviewImage]?
+        struct PreviewImage: Decodable, Sendable {
+            let url: URL?
+            let type: String?
+            let nsfwLevel: Int?
+
+            enum CodingKeys: String, CodingKey { case url, type, nsfwLevel }
+
+            init(from decoder: Decoder) throws {
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                url = try? values.decode(URL.self, forKey: .url)
+                type = try? values.decode(String.self, forKey: .type)
+                nsfwLevel = try? values.decode(Int.self, forKey: .nsfwLevel)
+            }
+
+            var safeThumbnailURL: URL? {
+                guard nsfwLevel == 1, type?.lowercased() == "image",
+                      let url, url.scheme == "https", url.host == "image.civitai.com",
+                      url.user == nil, url.password == nil else { return nil }
+                return url
+            }
+        }
+        var previewURL: URL? { images?.compactMap(\.safeThumbnailURL).first }
+        var supportsAnima: Bool {
+            let base = baseModel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return base == "anima" || base == "cosmos 2.5 2b"
+        }
         struct ModelFile: Decodable, Sendable {
             let name: String?
             let sizeKB: Double?
@@ -371,6 +404,11 @@ struct CivitaiStudioModel: Decodable, Identifiable, Sendable {
         }
     }
     var latest: Version? { modelVersions.first }
+    func catalogVersion(compatibleOnly: Bool, engine: StudioGenerationEngine) -> Version? {
+        guard compatibleOnly, type == "LORA" else { return latest }
+        guard engine == .anima else { return nil }
+        return modelVersions.first(where: \.supportsAnima)
+    }
 }
 
 /// Metadata discovery and opt-in downloads only. No CivitAI inference API is
@@ -393,13 +431,16 @@ actor CivitaiStudioCatalog {
         return version
     }
 
-    func search(_ query: String, type: String, host: String, token: String? = nil) async throws -> [CivitaiStudioModel] {
+    func search(_ query: String, type: String, host: String, token: String? = nil, animaOnly: Bool = false) async throws -> [CivitaiStudioModel] {
         guard ["Checkpoint", "LORA"].contains(type), query.count <= 80,
               ["civitai.com", "civitai.red"].contains(host) else { return [] }
         var components = URLComponents(string: "https://\(host)/api/v1/models")!
         components.queryItems = [URLQueryItem(name: "query", value: query),
                                  URLQueryItem(name: "types", value: type),
                                  URLQueryItem(name: "limit", value: "12")]
+        if type == "LORA" && animaOnly {
+            components.queryItems?.append(URLQueryItem(name: "baseModels", value: "Anima"))
+        }
         var request = URLRequest(url: components.url!)
         request.timeoutInterval = 25
         if let token, !token.isEmpty { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
@@ -594,11 +635,15 @@ actor LocalImageStudio {
         let loraBytes = loras.reduce(Int64(0)) { total, lora in
             total + ((try? FileManager.default.attributesOfItem(atPath: lora.file.path)[.size] as? NSNumber)?.int64Value ?? 0)
         }
-        let memoryRequired = StudioAnimaMemoryBudget.requiredBeforeLoad(
+        let estimatedPeak = StudioAnimaMemoryBudget.requiredBeforeLoad(
             diffusionBytes: diffusionBytes, auxiliaryBytes: auxiliaryBytes + loraBytes,
-            upscale: upscale) + (loras.isEmpty ? 0 : 150_000_000)
+            upscale: false)
         let available = Int64(os_proc_available_memory())
-        try StudioAnimaMemoryBudget.check(available: available, required: memoryRequired)
+        let minimum = StudioAnimaMemoryBudget.minimumBeforeLoad(
+            diffusionBytes: diffusionBytes, auxiliaryBytes: auxiliaryBytes + loraBytes)
+        NSLog("[QuickTick Anima] available=%lld estimatedPeak=%lld loadFloor=%lld", available, estimatedPeak, minimum)
+        try StudioAnimaMemoryBudget.check(available: available, required: minimum)
+        try Task.checkCancellation()
         let parts = StudioAnimaBundle.components
         let result = try await Self.renderWithFreshAnimaEngine(
             models: ModelFiles(diffusionModel: diffusionURL,

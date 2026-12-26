@@ -133,6 +133,12 @@ actor DrawThingsAnimaBridge {
                   width: Int, height: Int, checkpoint: URL?, loras: [StudioLoRA],
                   onProgress: @escaping @Sendable (Int, Int) -> Void) async throws -> URL {
         guard isReady(checkpoint: checkpoint) else { throw Error.missingConvertedModel }
+        var configuredLoRAs: [LoRA] = []
+        for item in loras {
+            let converted = try await convertedLoRA(item.file)
+            configuredLoRAs.append(LoRA(file: converted.lastPathComponent, weight: item.strength, mode: .all))
+        }
+        try Task.checkCancellation()
         var pipeline = try await MediaGenerationPipeline.fromPretrained(Self.modelID, backend: .local)
         pipeline.configuration.width = width
         pipeline.configuration.height = height
@@ -155,11 +161,6 @@ actor DrawThingsAnimaBridge {
         pipeline.configuration.guidanceScale = guidance
         pipeline.configuration.seed = seed
         pipeline.configuration.sampler = .eulerASubstep
-        var configuredLoRAs: [LoRA] = []
-        for item in loras {
-            let converted = try await convertedLoRA(item.file)
-            configuredLoRAs.append(LoRA(file: converted.lastPathComponent, weight: item.strength, mode: .all))
-        }
         pipeline.configuration.loras = configuredLoRAs
         NSLog("[QuickTick Anima] canvas=%dx%d tiledDiffusion=off tiledDecoding=%@ loras=%d",
               width, height, pipeline.configuration.tiledDecoding ? "on" : "off", configuredLoRAs.count)

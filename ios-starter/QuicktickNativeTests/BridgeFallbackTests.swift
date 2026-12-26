@@ -36,3 +36,23 @@ final class BridgeFallbackTests: XCTestCase {
         XCTAssertEqual(saved.profiles["rule34"]?.terms["samus_aran"], 14)
     }
 }
+
+extension BridgeFallbackTests {
+    func testStudioCatalogSelectsMatchingVersionAndSafePreview() throws {
+        let json = #"{"id":1,"name":"Landscape style","type":"LORA","modelVersions":[{"id":11,"baseModel":"Pony"},{"id":12,"baseModel":"Anima","images":[{"type":"image","nsfwLevel":4,"url":"https://image.civitai.com/unsafe.jpg"},{"type":"image","nsfwLevel":1,"url":"https://image.civitai.com/landscape.jpg"}]}]}"#
+        let model = try JSONDecoder().decode(CivitaiStudioModel.self, from: Data(json.utf8))
+        XCTAssertEqual(model.catalogVersion(compatibleOnly: false, engine: .anima)?.id, 11)
+        XCTAssertEqual(model.catalogVersion(compatibleOnly: true, engine: .anima)?.id, 12)
+        XCTAssertEqual(model.catalogVersion(compatibleOnly: true, engine: .anima)?.previewURL?.lastPathComponent, "landscape.jpg")
+        XCTAssertNil(model.catalogVersion(compatibleOnly: true, engine: .coreML))
+    }
+
+    func testAnimaPreflightDoesNotRejectNearEstimateButKeepsLoadFloor() throws {
+        let weights: Int64 = 4_310_000_000
+        let auxiliary: Int64 = 650_000_000
+        let floor = StudioAnimaMemoryBudget.minimumBeforeLoad(diffusionBytes: weights, auxiliaryBytes: auxiliary)
+        XCTAssertNoThrow(try StudioAnimaMemoryBudget.check(available: 5_880_000_000, required: floor))
+        XCTAssertThrowsError(try StudioAnimaMemoryBudget.check(available: 4_000_000_000, required: floor))
+        XCTAssertThrowsError(try StudioAnimaMemoryBudget.check(available: 500_000_000, required: StudioAnimaMemoryBudget.requiredAfterLoad))
+    }
+}

@@ -1,6 +1,6 @@
 # AGENTS.md — QuickTick / STEAMNX2
 
-**Build 88 — Restore cinematic topic artwork.**
+**Build 89 — Image Studio catalog and adaptive memory preflight.**
 
 **Living engineering handoff.** Read this file before touching the repository. The actual remote source, checked-out commit, and GitHub Actions records override any stale status below. This file must change alongside every feature/fix and whenever new build or regression evidence is discovered.
 
@@ -234,3 +234,8 @@ HomeFeedView uses themed tabs, a stationary action bar above the dock, cached th
 ## Build 88 · 25 December 2026
 
 HomeFeedView restores the exact pre-Build-86 suggested-theme row rendering via the existing HomeArtworkChip: 182 × 210 pt cards, artwork, gradient, rounded corners and selection border, with the original placeholder for missing artwork. Existing topic data, filtering, ranking, See more and image caching are unchanged. Static comparison confirms the restored row matches the historical d2eb4fa implementation and the card component is unchanged; version fields agree at 88. No local Swift/Xcode available. Verify artwork availability, selected state, horizontal scrolling, missing-art fallback, and small-device rendering in CI/on device. App source `23f606516bd2ce46774dbac7958d60fd7c520752`. [Workflow #968 / 51821523284 attempt 1](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51821523284), [job 160209352559](https://github.com/Robertloggiar34yyeeez/Dxzcc/actions/runs/51821523284/job/160209352559), running: checkout and Xcode selection passed (steps 1–3), runner verification (4) in progress, no artifact yet. Verify the step 29 regression before release.
+
+
+## Build 89 · 26 December 2026
+
+Parent app source 23f6065, run #968 completed with failure first at simulator compilation step 29. Build 89 uses the actual PR #51 head aaa640f. ImageStudioView adds compact lazy catalog previews (only explicitly general-rated image metadata), model-family filtering at version level, matching-version download, catalog errors and improved render failure controls. LocalImageStudio makes the estimated peak advisory, retains a weight-loading floor and measured post-load allocation guard; optional post-render upscaling no longer increases inference preflight. DrawThings bridge converts LoRAs before creating the inference pipeline. Zero-strength LoRAs are omitted. Tests cover catalog version selection and near-estimate memory preflight. No Swift/Xcode available locally; CI and real-device peak memory, latency, preview metadata and catalog verification pending. Do not claim 6 GB model fits every device.
